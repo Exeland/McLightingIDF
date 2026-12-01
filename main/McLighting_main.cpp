@@ -39,6 +39,7 @@ void gpio_setup() {
   io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
   io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
   gpio_config(&io_conf);
+  gpio_set_level(GPIO_NUM_2, 0);
 #endif
   // button pin setup
 #if defined(ENABLE_BUTTON)

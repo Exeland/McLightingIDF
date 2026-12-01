@@ -5,7 +5,7 @@
 
 PROJECT_NAME := McLighting
 PROJECT_VER := 1
-EXTRA_COMPONENT_DIRS := user_components http_app
+EXTRA_COMPONENT_DIRS := user_components
 
 include $(IDF_PATH)/make/project.mk
 

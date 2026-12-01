@@ -79,7 +79,7 @@ void unlock_shell(void){
 bool shell_req(
     char *line,
     char *out_data,
-    uint16_t* out_data_sz){
+    size_t out_data_sz){
   int n;
   char *lp, *cmd, *tokp;
   char *args[SHELL_MAX_ARGUMENTS + 1];

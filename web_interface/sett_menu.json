@@ -1,0 +1,106 @@
+{
+    "menu": [
+        {
+            "html": "menu",
+            "id": "sett",
+            "val": [
+                "auth",
+                "ap",
+                "nw",
+                "sys"
+            ]
+        }
+    ],
+    "auth": [
+        {
+            "html": "inpt",
+            "id": "pswd",
+            "type": "pswd",
+            "val": ""
+        }
+    ],
+    "ap": [
+        {
+            "html": "inpt",
+            "id": "enbl",
+            "type": "chbx",
+            "val": true
+        },
+        {
+            "html": "inpt",
+            "id": "ssid",
+            "type": "txt",
+            "val": ""
+        },
+        {
+            "html": "inpt",
+            "id": "pswd",
+            "type": "pswd",
+            "val": ""
+        }
+    ],
+    "ntp": [
+        {
+            "html": "inpt",
+            "id": "enbl",
+            "type": "chbx",
+            "val": false
+        },
+        {
+            "html": "inpt",
+            "id": "srv",
+            "type": "txt",
+            "val": ""
+        }
+    ],
+    "nw": [
+        {
+            "html": "inpt",
+            "id": "enbl",
+            "type": "chbx",
+            "val": false
+        },
+        {
+            "html": "inpt",
+            "id": "ssid",
+            "type": "txt",
+            "val": ""
+        },
+        {
+            "html": "inpt",
+            "id": "pswd",
+            "type": "pswd",
+            "val": ""
+        }
+    ],
+    "sys": [
+        {
+            "html": "sel",
+            "id": "lang",
+            "val": "ru",
+            "opt": [
+                "ru",
+                "en"
+            ]
+        },
+        {
+            "html": "inpt",
+            "id": "led_cnt",
+            "type": "num",
+            "val": 8
+        },
+        {
+            "html": "sel",
+            "id": "led_order",
+            "val": "RGB",
+            "opt": [
+                "RGB",
+                "GBR",
+                "BRG",
+                "RBG",
+                "GRB",
+                "BGR"
+            ]
+        }
+    ]
+}

@@ -1,0 +1,40 @@
+<!Doctype html>
+<html>
+
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=0.8, minimal-ui">
+	<meta name="theme-color" content="#36393E">
+
+	<meta name="description" content="McLighting">
+	<title>McLighting</title>
+
+	<link rel="stylesheet" type="text/css" href="style.css">
+	<script src="js/site.js"></script>
+</head>
+
+<body onload="loadLang()">
+    <div class="container">
+        <div id="status"></div>
+        <h1 data-translate="login" class="header">login</h1>
+    </div>
+    <div class="container">
+        <div class="row">
+            <div class="col-8">
+                <input id="lgpsw" type="password" class="right" onKeydown="check_Entr(event, login)" placeholder="password" value="">
+            </div>
+            <div class="col-3">
+            </div>
+        </div>
+        <div class="row">
+            <div class="col-8">
+                <button class="right" onclick="show_pswd('lgpsw',this)" data-translate="show">show</button>
+            </div>
+            <div class="col-3">
+                <button class="left right" onclick="login()" data-translate="login">login</button>    
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>

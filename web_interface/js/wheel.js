@@ -29,8 +29,7 @@ function updateColorForm(hexColor){
 function updateStatus(color) {
     var hexColor = rgbToHex(color);
     console.log("wsSetAll() Set all colors to:", hexColor);
-    devColor = color;
-    sendcolor();
+    set_dev_state("color", color);
     // hexColor = "#" + hexColor;
 
     updateColorForm("#" + hexColor)
@@ -143,13 +142,22 @@ function SetBtnCol(BtnCol){
     updateStatus(toRGBArray(BtnCol));
 }
 
-const def_col = ["FF0000","FF8000","FFFF00","80FF00","00FF00","00FF80","00FFFF","0080FF","0000FF","8000FF","FF00FF","FF0080","FFFFFF"];
+const def_col = ["000000","FF0000","FF8000","FFFF00","80FF00","00FF00","00FF80","00FFFF","0080FF","0000FF","8000FF","FF00FF","FF0080","FFFFFF"];
 
 function addColorPalette() {
-	let html = "<div>";
+    let column = 0;
+	let html = "<div class = \"container\">";
 	for (let i = 0; i < def_col.length; i++) {
+        if (column == 0){
+            html += "<div class = \"row\">"
+        }
 		let el = def_col[i];
-		html += "<button type=\"button\" style=\"background: #" + el + "; margin: .5em\";\" onclick=\"SetBtnCol(style.backgroundColor)\">&nbsp;</button>";
+		html += "<div class = \"col-2\"> <button type=\"button\" style=\"background: #" + el + "; width:100%;\" onclick=\"SetBtnCol(style.backgroundColor)\"></button></div>";
+        if (column == 5){
+            html += "</div>";
+        }
+        column++;
+        column %= 6;
 	}
 	html += "</div>";
 	_("colorPalette").innerHTML = html;
@@ -159,7 +167,7 @@ function load() {
     draw_wheel();
     addColorPalette();
     refreshValues(function(){
-        console.log(rgbToHex(devColor));
-        updateColorForm("#" + rgbToHex(devColor));
+        console.log(rgbToHex(dev_state.color));
+        updateColorForm("#" + rgbToHex(dev_state.color));
     });
 }

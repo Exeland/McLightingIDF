@@ -1,17 +1,19 @@
-var devColor = [0, 0, 0];
-var devSpeed = 0;
-var devBrghtns = 0;
-var devmode = 0;
-
 var cmnd_ready = true;
-var las_cmnd = null;
+var last_cmnd = null;
 
+var dev_state = {
+    color : [0, 0, 0],
+    speed: 0,
+    brghtns: 0,
+    mode: 0
+};
 
-function mess_cb(){
-    if(las_cmnd != null){
-        getFile(las_cmnd, mess_cb);
+function mess_cb(res){
+    if(last_cmnd != null){
+        let cmnd = last_cmnd
         cmnd_ready = false;
-        las_cmnd = null;
+        last_cmnd = null;
+        getFile(cmnd, mess_cb);
     }
     else{
         cmnd_ready = true;
@@ -20,47 +22,40 @@ function mess_cb(){
 
 function cmnd_send(mess){
     if(cmnd_ready){
+        cmnd_ready = false;
         getFile(mess, mess_cb);
-        cmnd_ready = false;       
     }
     else{
-        las_cmnd = mess;
+        last_cmnd = mess;
     }
 }
 
-function sendcolor(){
-    console.log("Send color: " + devColor[0] + " " + devColor[1] + " " + devColor[2]);
-    cmnd_send("run?cmd=setcolor " +  devColor[0] + " " + devColor[1] + " " + devColor[2]);
-}
+function setColR(r){dev_state.color[0] = r; set_dev_state("color", dev_state.color)}
+function setColG(g){dev_state.color[1] = g; set_dev_state("color", dev_state.color)}
+function setColB(b){dev_state.color[2] = b; set_dev_state("color", dev_state.color)}
 
-function setColR(r){devColor[0] = r; sendcolor()}
-function setColG(g){devColor[1] = g; sendcolor()}
-function setColB(b){devColor[2] = b; sendcolor()}
-
-function setSpeed(s){
-    devSpeed = s;
-    console.log("Set speed:", devSpeed);
-    cmnd_send("run?cmd=setspeed " +  devSpeed);
-}
-
-function setBrightness(brght){
-    devBrghtns = brght;
-    console.log("Set brightness:", devBrghtns);
-    cmnd_send("run?cmd=setbrghtns " +  devBrghtns);
-}
-
-function set_mode(num){
-    cmnd_send("run?cmd=setmode " + num);
+function set_dev_state(name, value){
+    if(name in dev_state){
+        dev_state[name] = value;
+        console.log("Set " + name + " :" + dev_state[name]);
+        if (name == "color"){
+            cmnd_send("run?cmd=setcolor " +  dev_state.color[0] + " " + dev_state.color[1] + " " + dev_state.color[2]);
+        }
+        else{
+            cmnd_send("run?cmd=set" + name + " " + dev_state[name]);
+        }
+    }
 }
 
 function refreshValues(callback){
     getFile("state.json", function (res) {
-        devColor = JSON.parse(res)["color"];
-        devSpeed = JSON.parse(res)["speed"];
-        devBrghtns = JSON.parse(res)["brghtns"];
-        devmode = JSON.parse(res)["mode"];
+        let json_parse = JSON.parse(res);
+        dev_state["color"] = json_parse["color"];
+        dev_state["speed"] = json_parse["speed"];
+        dev_state["brghtns"] = json_parse["brghtns"];
+        dev_state["mode"] = json_parse["mode"];
         if (callback != undefined){
-            callback();
+            callback(res);
         }
 	});
 }

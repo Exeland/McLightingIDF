@@ -123,23 +123,7 @@ static void led_anim_task(void *pvParameters) {
 
   while (true) {
     ws2812fx.service();
-//    cntr++;
-//
-//    if(cntr == 10){
-//      led_anim_fill_color(0x00,0xf0,0x00);
-//    }
-//
-//    if(cntr == 20){
-//      led_anim_fill_color(0x00,0x00,0xf0);
-//    }
-//
-//    if(cntr == 30){
-//      led_anim_fill_color(0xf0,0x00,0x00);
-//      cntr = 0;
-//    }
-
-//    ws2812_update(ws2812_pixel);
-    vTaskDelay(1); /*10ms*/
+    vTaskDelay(1);
   }
 }
 
@@ -149,7 +133,7 @@ void hal_setBrightness(uint8_t scale) {
 
 
 uint8_t inline cnv_brightness(uint8_t c){
-  uint32_t ret = (animMode.brightness*c)/255;
+  uint32_t ret = (animMode.brightness*c + 128)/255;
   if((c > 0)&&(ret == 0)){
     ret = 1;
   }

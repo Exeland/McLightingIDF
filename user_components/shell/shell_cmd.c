@@ -46,7 +46,7 @@
 
 static const char *SHELL_TAG = "SHELL_CMND";
 
-void cmnd_set(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_set(int argc, char *argv[], char *out, size_t out_sz) {
 
   if (argc) {
     char *set_val = (argc >= 2) ? argv[1] : "";
@@ -139,7 +139,7 @@ void cmnd_set(int argc, char *argv[], char *out, uint16_t *out_sz) {
 
 }
 
-void cmnd_save(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_save(int argc, char *argv[], char *out, size_t out_sz) {
   if (argc) {
     if (strcmp(argv[0], "settings") == 0) {
       settings_save();
@@ -147,11 +147,25 @@ void cmnd_save(int argc, char *argv[], char *out, uint16_t *out_sz) {
   }
 }
 
-void cmnd_reset(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_reset(int argc, char *argv[], char *out, size_t out_sz) {
   esp_restart();
 }
 
-void cmnd_set_mode(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_get_name(int argc, char *argv[], char *out, size_t out_sz) {
+  const char dev_name[] = "McLighting";
+  if (out) {
+    strncpy(out, dev_name, out_sz);
+  }
+}
+
+void cmnd_get_device_type(int argc, char *argv[], char *out, size_t out_sz) {
+  const char dev_name[] = "McLighting";
+  if (out) {
+    strncpy(out, dev_name, out_sz);
+  }
+}
+
+void cmnd_set_mode(int argc, char *argv[], char *out, size_t out_sz) {
   if (argc) {
     char *str_mode = argv[0];
     ESP_LOGI(SHELL_TAG, "set mode:%s", str_mode);
@@ -159,7 +173,7 @@ void cmnd_set_mode(int argc, char *argv[], char *out, uint16_t *out_sz) {
   }
 }
 
-void cmnd_set_color(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_set_color(int argc, char *argv[], char *out, size_t out_sz) {
   if (argc >= 3) {
     char *str_color_R = argv[0];
     char *str_color_G = argv[1];
@@ -172,7 +186,7 @@ void cmnd_set_color(int argc, char *argv[], char *out, uint16_t *out_sz) {
   }
 }
 
-void cmnd_set_speed(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_set_speed(int argc, char *argv[], char *out, size_t out_sz) {
   if (argc) {
     char *str_speed = argv[0];
     ESP_LOGI(SHELL_TAG, "set speed:%s", str_speed);
@@ -180,7 +194,7 @@ void cmnd_set_speed(int argc, char *argv[], char *out, uint16_t *out_sz) {
   }
 }
 
-void cmnd_set_brightness(int argc, char *argv[], char *out, uint16_t *out_sz) {
+void cmnd_set_brightness(int argc, char *argv[], char *out, size_t out_sz) {
   if (argc) {
     char *str_brightness = argv[0];
     ESP_LOGI(SHELL_TAG, "set brightness:%s", str_brightness);
@@ -189,6 +203,8 @@ void cmnd_set_brightness(int argc, char *argv[], char *out, uint16_t *out_sz) {
 }
 
 const shell_Command shell_local_commands[] = {
+    { "getdevtype", cmnd_get_device_type },
+    { "getname", cmnd_get_name },
     { "setmode", cmnd_set_mode },
     { "setcolor", cmnd_set_color },
     { "setspeed", cmnd_set_speed },

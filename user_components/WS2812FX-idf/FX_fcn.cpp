@@ -69,11 +69,11 @@ void WS2812FX::init( uint16_t countPixels, CRGB *leds, bool skipFirst)
 void WS2812FX::service() {
   uint32_t nowUp = millis(); // Be aware, millis() rolls over every 49 days
   now = nowUp + timebase;
-  if (nowUp - _lastShow < MIN_SHOW_DELAY) return;
+  if (nowUp - _lastShow < MIN_SHOW_DELAY)
+    return;
   bool doShow = false;
 
-  for(uint8_t i=0; i < MAX_NUM_SEGMENTS; i++)
-  {
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
     _segment_index = i;
     if (SEGMENT.isActive())
     {
@@ -86,7 +86,7 @@ void WS2812FX::service() {
         if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) { //only run effect function if not frozen
           _virtualSegmentLength = SEGMENT.virtualLength();
           handle_palette();
-          delay = (this->*_mode[SEGMENT.mode])(); //effect function
+          delay = (this->*_mode[SEGMENT.mode])();//effect function
           if (SEGMENT.mode != FX_MODE_HALLOWEEN_EYES) SEGENV.call++;
         }
 
@@ -95,7 +95,7 @@ void WS2812FX::service() {
     }
   }
   _virtualSegmentLength = 0;
-  if(doShow) {
+  if (doShow) {
     yield();
     show();
   }

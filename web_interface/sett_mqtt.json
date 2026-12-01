@@ -1,0 +1,8 @@
+{
+   "hst": "mqtt://192.168.1.129",
+   "prt": 1883,
+   "clnt": "esp32_3D51",
+   "usr": "Exeland",
+   "pswd": "1234",
+   "tpc": "home/esp32_3D51/meas"
+}

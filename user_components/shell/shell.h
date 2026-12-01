@@ -20,7 +20,7 @@ extern "C" {
 typedef void (*term_cmd_t)( int argc,
                             char *argv[],
                             char* out,
-                            uint16_t* out_sz );
+                            size_t out_sz);
 
 typedef struct {
   const char   *cmnd;        /**< @brief Command name.       */
@@ -33,7 +33,7 @@ void unlock_shell(void);
 bool shell_req(
     char *line,
     char *out_data,
-    uint16_t* out_data_sz);
+    size_t out_data_sz);
 
 bool shell_init(void);
 
