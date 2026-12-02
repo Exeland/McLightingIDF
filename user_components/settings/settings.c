@@ -1,765 +1,754 @@
 /*
- * settings.c
- *
- *  Created on: Dec 21, 2021
- *      Author: exeland
+ * @FilePath: settings.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-01
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
  */
 
-#include <string.h>
+#include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "esp_log.h"
 #include "esp_system.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 #include "nvs_sync.h"
-
 #include <freertos/FreeRTOS.h>
-
-#include "../cJSON/cJSON.h"
-
+#include <freertos/task.h>
 #include "settings.h"
 
-
-#define BLOB_NAME_VERS       "s1"
-#define BLOB_NAME_NW_ENBL    "s2"
-#define BLOB_NAME_AUTH_PSWD  "s3"
-#define BLOB_NAME_AP_SSID    "s4"
-#define BLOB_NAME_AP_PSWD    "s5"
-#define BLOB_NAME_NW_SSID    "s6"
-#define BLOB_NAME_NW_PSWD    "s7"
-#define BLOB_NAME_MQTT_HST   "s8"
-#define BLOB_NAME_MQTT_PRT   "s9"
-#define BLOB_NAME_MQTT_CLNT  "s10"
-#define BLOB_NAME_MQTT_USR   "s11"
-#define BLOB_NAME_MQTT_PSWD  "s12"
-#define BLOB_NAME_MQTT_TPC   "s13"
-#define BLOB_NAME_MQTT_ENBL  "s14"
-#define BLOB_NAME_LANG       "s15"
-#define BLOB_NAME_LEDS_CNT   "s16"
-#define BLOB_NAME_LEDS_ORDER "s17"
-
-static const char *SETTINGS_TAG = "SETT";
-const char *settings_nvs_namespace = "SETT";
-
+/* Configuration and persistent schema. Do not change existing NVS keys/types
+ * or the version without an explicit migration. Version is written last. */
+#define DEF_SETT_VERS 4
 #define DEF_AUTH_PASS "12345678"
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define MAX_SIZE(a, b) ((a) > (b) ? (a) : (b))
+#define SETTINGS_STRING_CAP MAX_SIZE(SETTINGS_AUTH_PW_SZ, MAX_SIZE(SETTINGS_SSID_MAX_SZ, SETTINGS_PW_MAX_SZ))
+#define SETTINGS_LED_ORDER_COUNT 6
+#define SETTINGS_LANG_COUNT 2
+#define SETTINGS_PROTOCOL_COUNT 3
 
-//#undef ESP_LOGD
-//#define ESP_LOGD ESP_LOGI
+/* X(kind, member, NVS key, default, min, max) */
+#define SETTINGS_FIELDS(X)                                                      \
+    X(STR, auth.pswd, "s3", DEF_AUTH_PASS, 0, 0)                                \
+    X(STR, ap.ssid, "s4", CONFIG_DEFAULT_AP_SSID, 0, 0)                         \
+    X(STR, ap.pswd, "s5", CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                     \
+    X(STR, nw.ssid, "s6", CONFIG_DEFAULT_AP_SSID, 0, 0)                         \
+    X(STR, nw.pswd, "s7", CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                     \
+    X(BOOL, nw_enable, "s2", false, 0, 1)                                       \
+    X(INT, protocol, "s8", SETTINGS_PROTO_NONE, 0, SETTINGS_PROTOCOL_COUNT - 1) \
+    X(INT, lang, "s16", SETTINGS_LANG_RU, 0, SETTINGS_LANG_COUNT - 1)           \
+    X(INT, leds.cnt, "s17", 8, 1, SETTINGS_LED_COUNT_MAX)                       \
+    X(INT, leds.order, "s18", 0, 0, SETTINGS_LED_ORDER_COUNT - 1)               \
+    X(INT, leds_anim.mode, "s19", 0, 0, SETTINGS_ANIM_MODE_MAX)                 \
+    X(INT, leds_anim.color, "s20", 0xFFAA00, 0, 0xFFFFFF)                       \
+    X(INT, leds_anim.speed, "s21", 128, 0, SETTINGS_ANIM_SPEED_MAX)             \
+    X(INT, leds_anim.brght, "s22", 127, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)        \
+    X(INT, vers, "s1", DEF_SETT_VERS, DEF_SETT_VERS, DEF_SETT_VERS)
 
-
-const t_settings default_set = {
-    .vers = 2,
-//    .auth = {
-//        .pswd = DEF_AUTH_PASS
-//    },
-    .ap = {
-        .ssid = CONFIG_DEFAULT_AP_SSID,
-        .pswd = CONFIG_DEFAULT_AP_PASSWORD
-    },
-    .nw = {
-        .ssid = CONFIG_DEFAULT_AP_SSID,
-        .pswd = CONFIG_DEFAULT_AP_PASSWORD
-    },
-    .nw_enable = false,
-//    .mqtt_enable = false,
-//    .mqtt = {
-//        .host = "Host",
-//        .port = 1883,
-//        .client = "WTM",
-//        .user = "WTM_USER",
-//        .pswd = "12345678",
-//        .topic = "home/WTM/meas",
-//    },
-    .leds = {
-        .cnt = 10,
-        .order = "GRB",
-    },
-    .lang = {
-        .str = "ru",
-    }
-};
-
-//const char *LEDs_order[] =
-//{
-//    STR_RGB,
-//    STR_GBR,
-//    STR_BRG,
-//    STR_RBG,
-//    STR_GRB,
-//    STR_BGR
-//};
-
-static t_settings *settings;
-
-#define check_and_free_memory(_mem_) do{ \
-if (_mem_) { \
-  free(_mem_); \
-  (_mem_) = NULL; \
-} \
-} while(0)
-
-t_settings* get_settings(void){
-  return settings;
-}
-
-bool settings_update_string(char* set_str, char* str, size_t max_sz){
-  if(set_str == NULL){
-    return false;
-  }
-
-  ESP_LOGD(SETTINGS_TAG, "old_str: %s", set_str);
-  ESP_LOGD(SETTINGS_TAG, "update string: %s, max sz: %d", str, max_sz);
-
-  size_t len = strlen(str) + 1;
-  if (len > max_sz) {
-    len = max_sz;
-  }
-
-  memset(set_str, 0, len);
-  memcpy(set_str, str, len);
-  ESP_LOGD(SETTINGS_TAG, "string_copy: %s, %d", str, max_sz);
-  return true;
-}
-
-//bool settings_update_auth_pswd(char* pswd){
-//  return settings_update_string(settings->auth.pswd, pswd, SETTINGS_AUTH_PW_SZ);
-//}
-
-bool settings_update_ap_ssid(char* ssid){
-  return settings_update_string(settings->ap.ssid, ssid, SETTINGS_SSID_MAX_SZ);
-}
-
-bool settings_update_ap_pswd(char* pswd){
-  return settings_update_string(settings->ap.pswd, pswd, SETTINGS_PW_MAX_SZ);
-}
-
-bool settings_update_nw_ssid(char* ssid){
-  return settings_update_string(settings->nw.ssid, ssid, SETTINGS_SSID_MAX_SZ);
-}
-
-bool settings_update_nw_pswd(char* pswd){
-  return settings_update_string(settings->nw.pswd, pswd, SETTINGS_PW_MAX_SZ);
-}
-
-//bool settings_update_mqtt_host(char* host){
-//  return settings_update_string(settings->mqtt.host, host, SETTINGS_MQTT_HOST_SZ);
-//}
-//
-//bool settings_update_mqtt_client(char* client){
-//  return settings_update_string(settings->mqtt.client, client, SETTINGS_MQTT_CLIENT_SZ);
-//}
-//
-//bool settings_update_mqtt_user(char* user){
-//  return settings_update_string(settings->mqtt.user, user, SETTINGS_MQTT_USER_SZ);
-//}
-//
-//bool settings_update_mqtt_pswd(char* pswd){
-//  return settings_update_string(settings->mqtt.pswd, pswd, SETTINGS_MQTT_PW_SZ);
-//}
-//
-//bool settings_update_mqtt_topic(char* topic){
-//  return settings_update_string(settings->mqtt.topic, topic, SETTINGS_MQTT_TOPIC_SZ);
-//}
-
-bool settings_update_lang(char* lang){
-  return settings_update_string(settings->lang.str, lang, SETTINGS_LANG_SZ);
-}
-
-bool settings_update_leds_order(char* order){
-  return settings_update_string(settings->leds.order, order, SETTINGS_LEDS_ORDER_SZ);
-}
-
-bool settings_update_leds_cnt(int cnt){
-  settings->leds.cnt = cnt;
-  return true;
-}
-
-bool settings_update_nw_enable(bool nw_enable){
-  settings->nw_enable = nw_enable;
-  return true;
-}
-
-//bool settings_update_mqtt_enable(bool mqtt_enable){
-//  settings->mqtt_enable = mqtt_enable;
-//  return true;
-//}
-//
-//bool settings_update_mqtt_port(int port){
-//  settings->mqtt.port = port;
-//  return true;
-//}
-
-bool get_default_settings(void) {
-  uint8_t baseMac[6];
-  uint8_t xor1, xor2;
-  ESP_LOGD(SETTINGS_TAG, "Load default settings");
-  // Get MAC address for WiFi station
-  esp_read_mac(baseMac, ESP_MAC_WIFI_STA);
-  xor1 = baseMac[0] ^ baseMac[2] ^ baseMac[4];
-  xor2 = baseMac[1] ^ baseMac[3] ^ baseMac[5];
-//  settings_update_auth_pswd((char*) default_set.auth.pswd);
-
-  char *temp_str;
-  temp_str = malloc(128);
-  if (temp_str) {
-    sprintf(temp_str, "%s_%02X%02X", (char*) default_set.ap.ssid, xor1, xor2);
-  } else {
-    temp_str = (char*) default_set.ap.ssid;
-  }
-  // Write unique name into temp_str
-  settings_update_ap_ssid(temp_str);
-  settings_update_ap_pswd((char*) default_set.ap.pswd);
-
-  settings_update_nw_enable(default_set.nw_enable);
-  settings_update_nw_ssid((char*) default_set.nw.ssid);
-  settings_update_nw_pswd((char*) default_set.nw.pswd);
-
-//  settings_update_mqtt_enable(default_set.mqtt_enable);
-//  settings_update_mqtt_host((char*) default_set.mqtt.host);
-//  settings_update_mqtt_port(default_set.mqtt.port);
-//  settings_update_mqtt_client((char*) temp_str);
-//  settings_update_mqtt_user((char*) default_set.mqtt.user);
-//  settings_update_mqtt_pswd((char*) default_set.mqtt.pswd);
-
-//  if (temp_str) {
-//    sprintf(temp_str, "home/%s_%02X%02X/meas", (char*) default_set.ap.ssid, xor1, xor2);
-//  } else {
-//    temp_str = (char*) default_set.mqtt.topic;
-//  }
-//
-//  settings_update_mqtt_topic(temp_str);
-
-  settings_update_lang((char*) default_set.lang.str);
-
-
-  settings_update_leds_order((char*) default_set.leds.order);
-  settings_update_leds_cnt(default_set.leds.cnt);
-
-  settings->vers = default_set.vers;
-
-  if (temp_str) {
-    free(temp_str);
-  }
-
-  return true;
-}
-
-
-bool nvs_read_str_with_check(
-    nvs_handle handle,
-    char*      buff,
-    size_t     sz,
-    char*      blob_name,
-    char*      get_str,
-    size_t     max_sz){
-  esp_err_t esp_err;
-
-
-  ESP_LOGD(SETTINGS_TAG, "Read blob name: %s", blob_name);
-
-  buff[0] = 0;
-  esp_err = nvs_get_blob(handle, blob_name, buff, &sz);
-  if (esp_err != ESP_OK) {
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_read_str_with_check: %s, %d", blob_name, esp_err);
-    return false;
-  }
-
-  get_str[0] = 0;
-  strncpy(get_str, buff, max_sz);
-  ESP_LOGD(SETTINGS_TAG, "value: %s", get_str);
-
-  return true;
-}
-
-bool nvs_read_u32_with_check(
-    nvs_handle handle,
-    char*      blob_name,
-    uint32_t*  get_val){
-
-  uint32_t val = 0;
-  ESP_LOGD(SETTINGS_TAG, "Read blob name: %s", blob_name);
-
-  if (nvs_get_u32(handle, blob_name, &val) != ESP_OK) {
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_read_u32_with_check: %s", blob_name);
-    return false;
-  }
-
-  ESP_LOGD(SETTINGS_TAG, "value: %d", val);
-  *get_val = val;
-
-  return true;
-}
-
-bool nvs_read_bool_with_check(
-    nvs_handle handle,
-    char*      blob_name,
-    bool*      get_val){
-
-	uint32_t val = 0;
-	ESP_LOGD(SETTINGS_TAG, "Read blob name: %s", blob_name);
-
-	if (nvs_get_u32(handle, blob_name, &val) != ESP_OK) {
-		ESP_LOGE(SETTINGS_TAG, "Error nvs_read_bool_with_check: %s", blob_name);
-		return false;
-	}
-
-	ESP_LOGD(SETTINGS_TAG, "value: %d", val);
-	*get_val = (val != 0);
-
-	return true;
-}
-
-
-bool nvs_write_str_with_check(
-    nvs_handle handle,
-    char*   buff,
-    size_t  sz,
-    char*   blob_name,
-    char*   set_str,
-    bool   *change){
-  esp_err_t esp_err;
-
-  buff[0] = 0;
-  esp_err = nvs_get_blob(handle, blob_name, buff, &sz);
-
-  if ( (esp_err == ESP_OK  || esp_err == ESP_ERR_NVS_NOT_FOUND) &&
-      (strcmp(set_str, buff) != 0)) {
-    strncpy(buff, set_str, sz);
-    if (nvs_set_blob(handle, blob_name, buff, sz) != ESP_OK) {
-      ESP_LOGE(SETTINGS_TAG, "Error write blob:%s", blob_name);
-      return false;
-    }
-    *change = true;
-  }
-
-  return true;
-}
-
-bool nvs_write_u32_with_check(
-    nvs_handle handle,
-    char*      blob_name,
-    uint32_t   set_val,
-    bool      *change){
-  uint32_t read_val;
-  esp_err_t esp_err = nvs_get_u32(handle, blob_name, &read_val);
-
-  if ( (esp_err == ESP_OK  || esp_err == ESP_ERR_NVS_NOT_FOUND) &&
-      read_val != set_val) {
-    if (nvs_set_u32(handle, blob_name, set_val) != ESP_OK) {
-      ESP_LOGE(SETTINGS_TAG, "Error write blob:%s", blob_name);
-      return false;
-    }
-    *change = true;
-  }
-
-  return true;
-}
-
-
-bool nvs_write_bool_with_check(
-    nvs_handle handle,
-    char*      blob_name,
-    bool   set_val,
-    bool *change)
+typedef enum
 {
-	uint32_t temp = (set_val ? 0xFFFF : 0);
-	return nvs_write_u32_with_check( handle, blob_name, (uint32_t) temp, change);
-}
+    FIELD_STR,
+    FIELD_BOOL,
+    FIELD_INT
+} settings_field_kind_t;
 
-
-bool settings_auth_read_nvs(nvs_handle handle, t_settings_auth *set_auth){
-  bool ret = false;
-  char* buff;
-
-  size_t sz = SETTINGS_AUTH_PW_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"auth\"");
-    return false;
-  }
-
-  if(!nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_AUTH_PSWD, set_auth->pswd, SETTINGS_AUTH_PW_SZ)){
-    goto Exit;
-  }
-
-  ret = true;
-Exit:
-  free(buff);
-
-  return ret;
-}
-
-bool settings_ap_read_nvs(nvs_handle handle, t_settings_AP *set_ap){
-  bool ret = false;
-  char* buff;
-
-  size_t sz = (SETTINGS_PW_MAX_SZ > SETTINGS_SSID_MAX_SZ) ? SETTINGS_PW_MAX_SZ : SETTINGS_SSID_MAX_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"ssid\"");
-    return false;
-  }
-
-  if(!nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_AP_SSID, set_ap->ssid, SETTINGS_SSID_MAX_SZ)||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_AP_PSWD, set_ap->pswd, SETTINGS_PW_MAX_SZ)){
-    goto Exit;
-  }
-
-  ret = true;
-Exit:
-  free(buff);
-
-  return ret;
-}
-
-bool settings_nw_read_nvs(nvs_handle handle, t_settings_NW *set_nw){
-  bool ret = false;
-  char* buff;
-
-  size_t sz = (SETTINGS_PW_MAX_SZ > SETTINGS_SSID_MAX_SZ) ? SETTINGS_PW_MAX_SZ : SETTINGS_SSID_MAX_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"ssid\"");
-    return false;
-  }
-
-  if(!nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_NW_SSID, set_nw->ssid, SETTINGS_SSID_MAX_SZ)||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_NW_PSWD, set_nw->pswd, SETTINGS_PW_MAX_SZ)){
-    goto Exit;
-  }
-
-  ret = true;
-Exit:
-  free(buff);
-
-  return ret;
-}
-
-bool settings_mqtt_read_nvs(nvs_handle handle, t_settings_mqtt *set_mqtt){
-  bool ret = false;
-  char* buff;
-
-  size_t sz = SETTINGS_MQTT_FTOPIC_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"ssid\"");
-    return false;
-  }
-
-  if(!nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_MQTT_HST, set_mqtt->host, SETTINGS_MQTT_HOST_SZ) ||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_MQTT_CLNT, set_mqtt->client, SETTINGS_MQTT_CLIENT_SZ) ||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_MQTT_USR, set_mqtt->user, SETTINGS_MQTT_USER_SZ) ||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_MQTT_PSWD, set_mqtt->pswd, SETTINGS_MQTT_PW_SZ) ||
-     !nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_MQTT_TPC, set_mqtt->topic, SETTINGS_MQTT_TOPIC_SZ) ||
-     !nvs_read_u32_with_check(handle, BLOB_NAME_MQTT_PRT, (uint32_t*) &set_mqtt->port)){
-    goto Exit;
-  }
-
-  ret = true;
-Exit:
-  free(buff);
-
-  return ret;
-}
-
-bool settings_leds_read_nvs(nvs_handle handle, t_settings_leds *set_leds){
-  char buff[SETTINGS_LEDS_ORDER_SZ];
-  bool ret = false;
-
-  if(!nvs_read_u32_with_check(handle, BLOB_NAME_LEDS_CNT, (uint32_t*) &set_leds->cnt) ||
-     !nvs_read_str_with_check(handle, buff, SETTINGS_LEDS_ORDER_SZ, BLOB_NAME_LEDS_ORDER, set_leds->order, SETTINGS_LEDS_ORDER_SZ)){
-    goto Exit;
-  }
-
-  ret = true;
-Exit:
-  return ret;
-}
-
-
-bool settings_lang_read_nvs(nvs_handle handle, t_settings_lang *set_lang){
-  char buff[SETTINGS_LANG_SZ];
-  size_t sz = SETTINGS_LANG_SZ;
-  return nvs_read_str_with_check(handle, buff, sz, BLOB_NAME_LANG, set_lang->str, SETTINGS_LANG_SZ);
-}
-
-
-bool settings_auth_write_nvs(nvs_handle handle, t_settings_auth *set_auth, bool *change){
-  char* buff;
-  bool ret = false;
-
-  size_t sz = SETTINGS_AUTH_PW_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"settings_auth_write_nvs\"");
-    return false;
-  }
-
-  if (!nvs_write_str_with_check( handle, buff, sz, BLOB_NAME_AUTH_PSWD, set_auth->pswd, change)){
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_write_str \"settings_auth_write_nvs\"");
-    goto Exit;
-  }
-
-  ret = true;
-
-Exit:
-  free(buff);
-  return ret;
-}
-
-bool settings_ap_write_nvs(nvs_handle handle, t_settings_AP *set_ap, bool *change){
-  char* buff;
-  bool ret = false;
-
-  size_t sz = (SETTINGS_PW_MAX_SZ > SETTINGS_SSID_MAX_SZ) ? SETTINGS_PW_MAX_SZ : SETTINGS_SSID_MAX_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"settings_ap_write_nvs\"");
-    return false;
-  }
-
-  if (!nvs_write_str_with_check( handle, buff, SETTINGS_SSID_MAX_SZ, BLOB_NAME_AP_SSID, set_ap->ssid, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_PW_MAX_SZ, BLOB_NAME_AP_PSWD, set_ap->pswd, change)){
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_write_str \"settings_ap_write_nvs\"");
-    goto Exit;
-  }
-
-  ret = true;
-
-Exit:
-  free(buff);
-  return ret;
-}
-
-bool settings_nw_write_nvs(nvs_handle handle, t_settings_NW *set_nw, bool *change){
-  char* buff;
-  bool ret = false;
-
-  size_t sz = (SETTINGS_PW_MAX_SZ > SETTINGS_SSID_MAX_SZ) ? SETTINGS_PW_MAX_SZ : SETTINGS_SSID_MAX_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"settings_nw_write_nvs\"");
-    return false;
-  }
-
-  if (!nvs_write_str_with_check( handle, buff, SETTINGS_SSID_MAX_SZ, BLOB_NAME_NW_SSID, set_nw->ssid, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_PW_MAX_SZ, BLOB_NAME_NW_PSWD, set_nw->pswd, change)){
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_write_str \"settings_nw_write_nvs\"");
-    goto Exit;
-  }
-
-  ret = true;
-
-Exit:
-  free(buff);
-  return ret;
-}
-
-bool settings_mqtt_write_nvs(nvs_handle handle, t_settings_mqtt *set_mqtt, bool *change){
-  char* buff;
-  bool ret = false;
-
-  size_t sz = SETTINGS_MQTT_FTOPIC_SZ;
-  if ((buff = malloc(sz)) == NULL) {
-    ESP_LOGE(SETTINGS_TAG, "Error alloc \"settings_mqtt_write_nvs\"");
-    return false;
-  }
-
-  if (!nvs_write_str_with_check( handle, buff, SETTINGS_MQTT_HOST_SZ, BLOB_NAME_MQTT_HST, set_mqtt->host, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_MQTT_CLIENT_SZ, BLOB_NAME_MQTT_CLNT, set_mqtt->client, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_MQTT_USER_SZ, BLOB_NAME_MQTT_USR, set_mqtt->user, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_MQTT_PW_SZ, BLOB_NAME_MQTT_PSWD, set_mqtt->pswd, change) ||
-      !nvs_write_str_with_check( handle, buff, SETTINGS_MQTT_TOPIC_SZ, BLOB_NAME_MQTT_TPC, set_mqtt->topic, change) ||
-      !nvs_write_u32_with_check( handle, BLOB_NAME_MQTT_PRT, set_mqtt->port, change)){
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_write_str \"settings_mqtt_write_nvs\"");
-    goto Exit;
-  }
-
-  ret = true;
-
-Exit:
-  free(buff);
-  return ret;
-}
-
-bool settings_leds_write_nvs(nvs_handle handle, t_settings_leds *set_leds, bool *change){
-  char buff[SETTINGS_LEDS_ORDER_SZ];
-  bool ret = false;
-
-  if (!nvs_write_str_with_check( handle, buff, SETTINGS_LEDS_ORDER_SZ, BLOB_NAME_LEDS_ORDER, set_leds->order, change) ||
-      !nvs_write_u32_with_check( handle, BLOB_NAME_LEDS_CNT, set_leds->cnt, change)){
-    ESP_LOGE(SETTINGS_TAG, "Error nvs_write_str \"settings_mqtt_write_nvs\"");
-    goto Exit;
-  }
-
-  ret = true;
-
-Exit:
-  return ret;
-}
-
-bool settings_lang_write_nvs(nvs_handle handle, char *set_lang, bool *change){
-  size_t sz = SETTINGS_LANG_SZ;
-  char buff[SETTINGS_LANG_SZ];
-  return nvs_write_str_with_check( handle, buff, sz, BLOB_NAME_LANG, set_lang, change);
-}
-
-//bool settings_mqqt_enable_write_nvs(nvs_handle handle, bool mqqt_en, bool *change)
-//{
-//  uint32_t temp = (mqqt_en ? 0xFFFF : 0);
-//  return nvs_write_u32_with_check( handle, BLOB_NAME_MQTT_ENBL, temp, change);
-//}
-
-
-bool settings_vers_write_nvs(nvs_handle handle, int vers, bool *change)
+typedef struct
 {
-  return nvs_write_u32_with_check( handle, BLOB_NAME_VERS, vers, change);
+    const char *key;
+    size_t offset;
+    size_t size;
+    settings_field_kind_t kind;
+    int min;
+    int max;
+} settings_field_t;
+
+/* Constants and tables */
+static const char SETTINGS_TAG[] = "SETT";
+const char *settings_nvs_namespace = "SETT";
+const char *sett_str_lang[] = {"ru", "en"};
+const char *sett_str_protocol[] = {"none", "mqtt", "mdb"};
+const char *sett_str_leds_order[] = {"RGB", "GBR", "BRG", "RBG", "GRB", "BGR"};
+
+#define FIELD_DEFAULT(kind, member, key, value, min, max) .member = value,
+const t_settings default_set = {SETTINGS_FIELDS(FIELD_DEFAULT)};
+#undef FIELD_DEFAULT
+
+#define FIELD_DESCRIPTOR(kind, member, key, value, min, max) \
+    {key, offsetof(t_settings, member), sizeof(((t_settings *)0)->member), FIELD_##kind, min, max},
+static const settings_field_t settings_fields[] = {SETTINGS_FIELDS(FIELD_DESCRIPTOR)};
+#undef FIELD_DESCRIPTOR
+
+/* Module state: fixed address, no allocation for settings or NVS scratch. */
+static t_settings settings_storage;
+static bool settings_ready;
+static bool settings_initializing;
+
+/* Private helpers (task context, single-core ESP8266). */
+static size_t bounded_strlen(const char *str, size_t cap)
+{
+    size_t len = 0;
+    while (len < cap && str[len] != '\0')
+    {
+        ++len;
+    }
+    return len;
 }
 
-
-bool settings_read_nvs(t_settings *set) {
-  bool ret = false;
-  nvs_handle handle;
-
-  if (nvs_sync_lock( portMAX_DELAY)) {
-    if (nvs_open(settings_nvs_namespace, NVS_READONLY, &handle) != ESP_OK) {
-      nvs_sync_unlock();
-      ESP_LOGE(SETTINGS_TAG, "%s not opened", settings_nvs_namespace);
-      return false;
+/* Reject truncation and support overlapping input/output. */
+bool settings_update_string(char *dst, char *src, size_t cap)
+{
+    size_t len;
+    if (dst == NULL || src == NULL || cap == 0)
+    {
+        return false;
     }
-    uint32_t vers = 0;
-    if (!nvs_read_u32_with_check(handle, BLOB_NAME_VERS, &vers)
-        || !(vers == default_set.vers)
-//        || !settings_auth_read_nvs(handle, &set->auth)
-        || !settings_ap_read_nvs(handle, &set->ap)
-        || !settings_nw_read_nvs(handle, &set->nw)
-//        || !settings_mqtt_read_nvs(handle, &set->mqtt)
-        || !settings_leds_read_nvs(handle, &set->leds)
-        || !settings_lang_read_nvs(handle, &set->lang)
-        || !nvs_read_bool_with_check(handle, BLOB_NAME_NW_ENBL, &set->nw_enable)
-//        || !nvs_read_bool_with_check(handle, BLOB_NAME_MQTT_ENBL, &set->mqtt_enable)
-        ){
-      goto Exit;
+    len = bounded_strlen(src, cap);
+    if (len == cap)
+    {
+        return false;
+    }
+    memmove(dst, src, len);
+    memset(dst + len, 0, cap - len);
+    return true;
+}
+
+static bool settings_valid(const t_settings *set)
+{
+    size_t i;
+    if (set == NULL)
+    {
+        return false;
+    }
+    for (i = 0; i < ARRAY_SIZE(settings_fields); ++i)
+    {
+        const settings_field_t *field = &settings_fields[i];
+        const unsigned char *ptr = (const unsigned char *)set + field->offset;
+        if (field->kind == FIELD_STR)
+        {
+            if (memchr(ptr, '\0', field->size) == NULL)
+            {
+                return false;
+            }
+        }
+        else if (field->kind == FIELD_INT)
+        {
+            int value;
+            memcpy(&value, ptr, sizeof(value));
+            if (value < field->min || value > field->max)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool settings_make_defaults(t_settings *out)
+{
+    uint8_t mac[6];
+    size_t cap = sizeof(out->ap.ssid);
+    size_t base_len = bounded_strlen(default_set.ap.ssid, cap);
+
+    if (out == NULL)
+    {
+        return false;
     }
 
-    ret = true;
-Exit:
+    *out = default_set;
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK && cap >= 6)
+    {
+        unsigned int a = mac[0] ^ mac[2] ^ mac[4];
+        unsigned int b = mac[1] ^ mac[3] ^ mac[5];
+        size_t prefix = base_len < cap - 6 ? base_len : cap - 6;
+        memset(out->ap.ssid, 0, cap);
+        (void)snprintf(out->ap.ssid, cap, "%.*s_%02X%02X", (int)prefix, default_set.ap.ssid, a, b);
+    }
+    else
+    {
+        out->ap.ssid[cap - 1] = '\0';
+        ESP_LOGW(SETTINGS_TAG, "Default AP SSID: MAC unavailable or SSID buffer too small");
+    }
+    return settings_valid(out);
+}
+
+static esp_err_t read_field(nvs_handle handle, const settings_field_t *field, t_settings *set)
+{
+    unsigned char *dst = (unsigned char *)set + field->offset;
+    esp_err_t err;
+    uint32_t value;
+
+    if (field->kind == FIELD_STR)
+    {
+        char buffer[SETTINGS_STRING_CAP];
+        size_t len = field->size;
+        const char *end;
+        err = nvs_get_blob(handle, field->key, buffer, &len);
+        if (err != ESP_OK)
+        {
+            return err;
+        }
+        if (len == 0 || len > field->size)
+        {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        end = memchr(buffer, '\0', len);
+        if (end == NULL)
+        {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        memset(dst, 0, field->size);
+        memcpy(dst, buffer, (size_t)(end - buffer));
+        return ESP_OK;
+    }
+
+    err = nvs_get_u32(handle, field->key, &value);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+    if (field->kind == FIELD_BOOL)
+    {
+        /* Legacy encoding was 0 / 0xFFFF; accept canonical 0 / 1 too. */
+        bool flag;
+        if (value != 0 && value != 1 && value != UINT32_C(0xFFFF))
+        {
+            return ESP_ERR_INVALID_ARG;
+        }
+        flag = value != 0;
+        memcpy(dst, &flag, sizeof(flag));
+    }
+    else
+    {
+        int number;
+        if (value > (uint32_t)INT_MAX || value < (uint32_t)field->min || value > (uint32_t)field->max)
+        {
+            return ESP_ERR_INVALID_ARG;
+        }
+        number = (int)value;
+        memcpy(dst, &number, sizeof(number));
+    }
+    return ESP_OK;
+}
+
+static esp_err_t write_field(nvs_handle handle, const settings_field_t *field,
+                             const t_settings *set, bool *changed)
+{
+    const unsigned char *src = (const unsigned char *)set + field->offset;
+    esp_err_t err;
+
+    if (field->kind == FIELD_STR)
+    {
+        char buffer[SETTINGS_STRING_CAP];
+        size_t len = field->size;
+        size_t text_len = bounded_strlen((const char *)src, field->size);
+        err = nvs_get_blob(handle, field->key, buffer, &len);
+        if (err == ESP_OK && len <= field->size && len > text_len &&
+            memcmp(buffer, src, text_len) == 0 && buffer[text_len] == '\0')
+        {
+            return ESP_OK;
+        }
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+        {
+            return err;
+        }
+        /* Use the schema size, never the length returned by nvs_get_blob(). */
+        memset(buffer, 0, field->size);
+        memcpy(buffer, src, text_len);
+        err = nvs_set_blob(handle, field->key, buffer, field->size);
+    }
+    else
+    {
+        uint32_t old_value;
+        uint32_t new_value;
+        if (field->kind == FIELD_BOOL)
+        {
+            bool flag;
+            memcpy(&flag, src, sizeof(flag));
+            new_value = flag ? UINT32_C(0xFFFF) : 0;
+        }
+        else
+        {
+            int number;
+            memcpy(&number, src, sizeof(number));
+            new_value = (uint32_t)number;
+        }
+        err = nvs_get_u32(handle, field->key, &old_value);
+        if (err == ESP_OK && old_value == new_value)
+        {
+            return ESP_OK;
+        }
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+        {
+            return err;
+        }
+        err = nvs_set_u32(handle, field->key, new_value);
+    }
+    if (err == ESP_OK)
+    {
+        *changed = true;
+    }
+    return err;
+}
+
+/* Caller holds nvs_sync_lock. Only a missing namespace is a fresh store. */
+static esp_err_t read_locked(t_settings *out, bool *fresh)
+{
+    nvs_handle handle;
+    esp_err_t err;
+    uint32_t version;
+    size_t i;
+    t_settings candidate = {0};
+    const settings_field_t *version_field = &settings_fields[ARRAY_SIZE(settings_fields) - 1];
+
+    *fresh = false;
+    err = nvs_open(settings_nvs_namespace, NVS_READONLY, &handle);
+    if (err != ESP_OK)
+    {
+        *fresh = (err == ESP_ERR_NVS_NOT_FOUND);
+        return err;
+    }
+    err = nvs_get_u32(handle, version_field->key, &version);
+    if (err == ESP_OK && version != DEF_SETT_VERS)
+    {
+        ESP_LOGE(SETTINGS_TAG, "Unsupported NVS settings version: %lu", (unsigned long)version);
+        err = ESP_ERR_INVALID_VERSION;
+    }
+    if (err == ESP_OK)
+    {
+        candidate.vers = (int)version;
+        for (i = 0; i + 1 < ARRAY_SIZE(settings_fields); ++i)
+        {
+            const settings_field_t *field = &settings_fields[i];
+            err = read_field(handle, field, &candidate);
+            if (err != ESP_OK)
+            {
+                ESP_LOGE(SETTINGS_TAG, "NVS read failed for key %s: %d", field->key, (int)err);
+                break;
+            }
+        }
+    }
     nvs_close(handle);
-    nvs_sync_unlock();
-  }
-
-  return ret;
+    if (err == ESP_OK && !settings_valid(&candidate))
+    {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    if (err == ESP_OK)
+    {
+        *out = candidate;
+    }
+    return err;
 }
 
-bool settings_write_nvs(t_settings *set) {
-  bool change = false;
-  bool ret = false;
-  nvs_handle handle;
+static esp_err_t write_locked(const t_settings *set)
+{
+    nvs_handle handle;
+    bool changed = false;
+    size_t i;
+    esp_err_t err;
+    uint32_t version;
+    const settings_field_t *version_field = &settings_fields[ARRAY_SIZE(settings_fields) - 1];
 
-  if (nvs_sync_lock( portMAX_DELAY)) {
-    if (nvs_open(settings_nvs_namespace, NVS_READWRITE, &handle) != ESP_OK) {
-      nvs_sync_unlock();
-      ESP_LOGE(SETTINGS_TAG, "%s not opened for write", settings_nvs_namespace);
-      return false;
+    if (!settings_valid(set))
+    {
+        return ESP_ERR_INVALID_ARG;
     }
-
-    if( /*!settings_auth_write_nvs(handle, &set->auth, &change) ||*/ \
-       !settings_lang_write_nvs(handle, set->lang.str, &change) ||
-//       !nvs_write_bool_with_check(handle, BLOB_NAME_MQTT_ENBL, set->mqtt_enable, &change) ||
-       !nvs_write_bool_with_check(handle, BLOB_NAME_NW_ENBL, set->nw_enable, &change) ||
-//       !settings_mqtt_write_nvs(handle, &set->mqtt, &change) ||
-       !settings_leds_write_nvs(handle, &set->leds, &change) ||
-       !settings_ap_write_nvs(handle, &set->ap, &change) ||
-       !settings_nw_write_nvs(handle, &set->nw, &change) ||
-       !settings_vers_write_nvs(handle, set->vers, &change)){
-      goto Exit;
+    err = nvs_open(settings_nvs_namespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK)
+    {
+        return err;
     }
-
-    if(change){
-      ESP_LOGD(SETTINGS_TAG, "nvs_commit");
-      nvs_commit(handle);
+    /* Do not overwrite another schema version even on explicit save. */
+    err = nvs_get_u32(handle, version_field->key, &version);
+    if (err == ESP_OK && version != DEF_SETT_VERS)
+    {
+        err = ESP_ERR_INVALID_VERSION;
     }
-    else{
-      ESP_LOGD(SETTINGS_TAG, "Wifi config was not saved to flash because no change has been detected.");
+    else if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
+        err = ESP_OK;
     }
-
-    ret = true;
-
-Exit:
+    if (err == ESP_OK)
+    {
+        for (i = 0; i < ARRAY_SIZE(settings_fields); ++i)
+        {
+            err = write_field(handle, &settings_fields[i], set, &changed);
+            if (err != ESP_OK)
+            {
+                ESP_LOGE(SETTINGS_TAG, "NVS write failed for key %s: %d", settings_fields[i].key, (int)err);
+                break;
+            }
+        }
+    }
+    if (err == ESP_OK)
+    {
+        /* Commit even after a no-change save: a previous commit may have failed. */
+        err = nvs_commit(handle);
+        if (changed && err == ESP_OK)
+        {
+            ESP_LOGD(SETTINGS_TAG, "Settings saved");
+        }
+    }
     nvs_close(handle);
-    nvs_sync_unlock();
-  }
-  return ret;
+    return err;
 }
 
-bool settings_save(void){
-  return settings_write_nvs(settings);
-//  return true;
-}
-
-bool settings_init(void) {
-  bool ret = false;
-
-  ESP_LOGI(SETTINGS_TAG, "settings initialization");
-
-  {
-    nvs_stats_t nvs_stats;
-    nvs_get_stats(NULL, &nvs_stats);
-    ESP_LOGD(SETTINGS_TAG, "Count: UsedEntries = (%d), FreeEntries = (%d), AllEntries = (%d)\n", nvs_stats.used_entries, nvs_stats.free_entries, nvs_stats.total_entries);
-  }
-
-  ESP_ERROR_CHECK(nvs_sync_create()); /* semaphore for thread synchronization on NVS memory */
-
-  if (!(settings = malloc(sizeof(t_settings)))) {
-    goto Exit;
-  }
-
-  settings->vers = 0;
-//  settings->auth.pswd[0] = 0;
-  settings->ap.ssid[0] = 0;
-  settings->ap.pswd[0] = 0;
-  settings->nw.ssid[0] = 0;
-  settings->nw.pswd[0] = 0;
-//  settings->mqtt.host[0] = 0;
-//  settings->mqtt.port = 0;
-//  settings->mqtt.client[0] = 0;
-//  settings->mqtt.user[0] = 0;
-//  settings->mqtt.pswd[0] = 0;
-//  settings->mqtt.topic[0] = 0;
-  settings->lang.str[0] = 0;
-  settings->leds.order[0] = 0;
-
-  if (!get_default_settings()) {
-    ESP_LOGE(SETTINGS_TAG, "Default settings no loaded");
-    goto Exit;
-  }
-
-  if (settings_read_nvs(settings)) {
-    ESP_LOGI(SETTINGS_TAG,"Loaded from nvs");
-  }
-  else {
-    if(!settings_write_nvs(settings)){
-      ESP_LOGE(SETTINGS_TAG, "NVS write error");
+/* Caller holds nvs_sync_lock. Only erase the application settings namespace. */
+static esp_err_t reset_locked(t_settings *candidate)
+{
+    if (!settings_make_defaults(candidate))
+    {
+        return ESP_ERR_INVALID_ARG;
     }
-  }
 
-  ESP_LOGI(SETTINGS_TAG, "Sett. loaded");
-//  ESP_LOGI(SETTINGS_TAG, "auth.pswd:%s", settings->auth.pswd);
-  ESP_LOGI(SETTINGS_TAG, "ap.ssid:%s", settings->ap.ssid);
-  ESP_LOGI(SETTINGS_TAG, "ap.pswd:%s", settings->ap.pswd);
-  ESP_LOGI(SETTINGS_TAG, "nw.ssid:%s", settings->nw.ssid);
-  ESP_LOGI(SETTINGS_TAG, "nw.pswd:%s", settings->nw.pswd);
-  ESP_LOGI(SETTINGS_TAG, "leds.order:%s", settings->leds.order);
-  ESP_LOGI(SETTINGS_TAG, "leds.cnt:%d", settings->leds.cnt);
+    nvs_handle handle;
+    esp_err_t err = nvs_open(settings_nvs_namespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK)
+    {
+        err = nvs_erase_all(handle);
+        if (err == ESP_OK)
+            err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    return err == ESP_OK ? write_locked(candidate) : err;
+}
 
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.host:%s", settings->mqtt.host);
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.port:%d", settings->mqtt.port);
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.client:%s", settings->mqtt.client);
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.user:%s", settings->mqtt.user);
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.pswd:%s", settings->mqtt.pswd);
-//  ESP_LOGD(SETTINGS_TAG, "mqtt.topic:%s", settings->mqtt.topic);
-  ret = true;
+/* Public API */
+t_settings *settings_get(void)
+{
+    t_settings *result;
+    taskENTER_CRITICAL();
+    result = settings_ready ? &settings_storage : NULL;
+    taskEXIT_CRITICAL();
+    return result;
+}
 
-  Exit:
-  if(!ret && settings){
-    ESP_LOGE(SETTINGS_TAG, "no free memory");
-//    free_setting_struct();
-    check_and_free_memory(settings);
-  }
-  return ret;
+t_settings *get_settings(void)
+{
+    return settings_get();
+}
+
+bool settings_snapshot(t_settings *out)
+{
+    bool ready;
+    if (out == NULL)
+    {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    ready = settings_ready;
+    if (ready)
+    {
+        *out = settings_storage;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+bool settings_auth_password_matches(const char *password)
+{
+    if (password == NULL || password[0] == '\0')
+    {
+        return false;
+    }
+
+    taskENTER_CRITICAL();
+    const bool matches = settings_ready && strcmp(settings_storage.auth.pswd, password) == 0;
+    taskEXIT_CRITICAL();
+    return matches;
+}
+
+/* Setters use short critical sections; do not hold them across NVS calls. */
+#define DEFINE_STRING_SETTER(name, member)                                                                              \
+    bool name(char *value)                                                                                              \
+    {                                                                                                                   \
+        bool ok;                                                                                                        \
+        taskENTER_CRITICAL();                                                                                           \
+        ok = settings_ready && settings_update_string(settings_storage.member, value, sizeof(settings_storage.member)); \
+        taskEXIT_CRITICAL();                                                                                            \
+        return ok;                                                                                                      \
+    }
+DEFINE_STRING_SETTER(settings_update_auth_pswd, auth.pswd)
+DEFINE_STRING_SETTER(settings_update_ap_ssid, ap.ssid)
+DEFINE_STRING_SETTER(settings_update_ap_pswd, ap.pswd)
+DEFINE_STRING_SETTER(settings_update_nw_ssid, nw.ssid)
+DEFINE_STRING_SETTER(settings_update_nw_pswd, nw.pswd)
+#undef DEFINE_STRING_SETTER
+
+#define DEFINE_INT_SETTER(name, member, lower, upper) \
+    bool name(int value)                              \
+    {                                                 \
+        bool ready;                                   \
+        if (value < (lower) || value > (upper))       \
+        {                                             \
+            return false;                             \
+        }                                             \
+        taskENTER_CRITICAL();                         \
+        ready = settings_ready;                       \
+        if (ready)                                    \
+        {                                             \
+            settings_storage.member = value;          \
+        }                                             \
+        taskEXIT_CRITICAL();                          \
+        return ready;                                 \
+    }
+DEFINE_INT_SETTER(settings_update_protocol, protocol, 0, SETTINGS_PROTOCOL_COUNT - 1)
+DEFINE_INT_SETTER(settings_update_lang, lang, 0, SETTINGS_LANG_COUNT - 1)
+DEFINE_INT_SETTER(settings_update_leds_order, leds.order, 0, SETTINGS_LED_ORDER_COUNT - 1)
+DEFINE_INT_SETTER(settings_update_leds_cnt, leds.cnt, 1, SETTINGS_LED_COUNT_MAX)
+DEFINE_INT_SETTER(settings_update_ledsanim_mode, leds_anim.mode, 0, SETTINGS_ANIM_MODE_MAX)
+DEFINE_INT_SETTER(settings_update_ledsanim_color, leds_anim.color, 0, 0xFFFFFF)
+DEFINE_INT_SETTER(settings_update_ledsanim_speed, leds_anim.speed, 0, SETTINGS_ANIM_SPEED_MAX)
+DEFINE_INT_SETTER(settings_update_ledsanim_brght, leds_anim.brght, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)
+#undef DEFINE_INT_SETTER
+
+bool settings_update_str_lang(char *lang)
+{
+    size_t i;
+    if (lang == NULL)
+    {
+        return false;
+    }
+    for (i = 0; i < ARRAY_SIZE(sett_str_lang); ++i)
+    {
+        if (strcmp(lang, sett_str_lang[i]) == 0)
+        {
+            return settings_update_lang((int)i);
+        }
+    }
+    return false;
+}
+
+bool settings_update_str_sys_leds_order(char *order)
+{
+    size_t i;
+    if (order == NULL)
+    {
+        return false;
+    }
+    for (i = 0; i < ARRAY_SIZE(sett_str_leds_order); ++i)
+    {
+        if (strcmp(order, sett_str_leds_order[i]) == 0)
+        {
+            return settings_update_leds_order((int)i);
+        }
+    }
+    return false;
+}
+
+bool settings_update_ledsanim(t_settings_ledanim *anim)
+{
+    t_settings_ledanim value;
+    bool ready;
+    if (anim == NULL)
+    {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    value = *anim;
+    ready = settings_ready && value.mode >= 0 && value.mode <= SETTINGS_ANIM_MODE_MAX &&
+            value.color >= 0 && value.color <= 0xFFFFFF && value.speed >= 0 &&
+            value.speed <= SETTINGS_ANIM_SPEED_MAX && value.brght >= 0 &&
+            value.brght <= SETTINGS_ANIM_BRIGHTNESS_MAX;
+    if (ready)
+    {
+        settings_storage.leds_anim = value;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+bool settings_update_nw_enable(bool enabled)
+{
+    bool ready;
+    taskENTER_CRITICAL();
+    ready = settings_ready;
+    if (ready)
+    {
+        settings_storage.nw_enable = enabled;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+bool get_default_settings(void)
+{
+    t_settings candidate;
+    bool ready;
+    if (!settings_make_defaults(&candidate))
+    {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    ready = settings_ready;
+    if (ready)
+    {
+        settings_storage = candidate;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+bool settings_read_nvs(t_settings *set)
+{
+    t_settings candidate;
+    bool fresh;
+    esp_err_t err;
+    if (set == NULL || !nvs_sync_lock(portMAX_DELAY))
+    {
+        return false;
+    }
+    err = read_locked(&candidate, &fresh);
+    if (err == ESP_OK)
+    {
+        taskENTER_CRITICAL();
+        *set = candidate;
+        taskEXIT_CRITICAL();
+    }
+    nvs_sync_unlock();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(SETTINGS_TAG, "Settings read failed: %d", (int)err);
+    }
+    return err == ESP_OK;
+}
+
+bool settings_write_nvs(t_settings *set)
+{
+    t_settings snapshot;
+    esp_err_t err;
+    if (set == NULL || !nvs_sync_lock(portMAX_DELAY))
+    {
+        return false;
+    }
+    /* Acquire NVS lock first so concurrent saves cannot reorder snapshots. */
+    taskENTER_CRITICAL();
+    snapshot = *set;
+    taskEXIT_CRITICAL();
+    err = write_locked(&snapshot);
+    nvs_sync_unlock();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(SETTINGS_TAG, "Settings write failed: %d", (int)err);
+    }
+    return err == ESP_OK;
+}
+
+char *settings_protocol_val_get(int index)
+{
+    return index >= 0 && (size_t)index < ARRAY_SIZE(sett_str_protocol) ? (char *)sett_str_protocol[index] : NULL;
+}
+
+char *settings_leds_order_val_get(int index)
+{
+    return index >= 0 && (size_t)index < ARRAY_SIZE(sett_str_leds_order) ? (char *)sett_str_leds_order[index] : NULL;
+}
+
+char *settings_lang_val_get(int index)
+{
+    return index >= 0 && (size_t)index < ARRAY_SIZE(sett_str_lang) ? (char *)sett_str_lang[index] : NULL;
+}
+
+bool settings_save(void)
+{
+    return settings_write_nvs(settings_get());
+}
+
+bool settings_init(void)
+{
+    t_settings candidate;
+    esp_err_t err;
+    bool fresh = false;
+
+    taskENTER_CRITICAL();
+    if (settings_ready || settings_initializing)
+    {
+        bool ready = settings_ready;
+        taskEXIT_CRITICAL();
+        return ready;
+    }
+    settings_initializing = true;
+    taskEXIT_CRITICAL();
+
+    err = nvs_sync_create();
+    if (err == ESP_OK)
+    {
+        if (!nvs_sync_lock(portMAX_DELAY))
+        {
+            err = ESP_ERR_INVALID_STATE;
+        }
+        else
+        {
+            err = read_locked(&candidate, &fresh);
+            if (fresh)
+            {
+                err = settings_make_defaults(&candidate) ? write_locked(&candidate) : ESP_ERR_INVALID_ARG;
+            }
+            else if (err != ESP_OK)
+            {
+                ESP_LOGW(SETTINGS_TAG, "Settings read failed (%d); resetting SETT", (int)err);
+                err = reset_locked(&candidate);
+            }
+            nvs_sync_unlock();
+        }
+    }
+
+    taskENTER_CRITICAL();
+    if (err == ESP_OK)
+    {
+        settings_storage = candidate;
+        settings_ready = true;
+    }
+    settings_initializing = false;
+    taskEXIT_CRITICAL();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(SETTINGS_TAG, "Settings initialization failed: %d", (int)err);
+    }
+    return err == ESP_OK;
+}
+
+/* Physical recovery at startup. */
+bool settings_factory_reset(void)
+{
+    t_settings candidate;
+    esp_err_t err;
+
+    taskENTER_CRITICAL();
+    if (settings_ready || settings_initializing)
+    {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    settings_initializing = true;
+    taskEXIT_CRITICAL();
+
+    err = nvs_sync_create();
+    if (err == ESP_OK)
+    {
+        if (!nvs_sync_lock(portMAX_DELAY))
+        {
+            err = ESP_ERR_INVALID_STATE;
+        }
+        else
+        {
+            err = reset_locked(&candidate);
+            nvs_sync_unlock();
+        }
+    }
+    taskENTER_CRITICAL();
+    if (err == ESP_OK)
+    {
+        settings_storage = candidate;
+        settings_ready = true;
+    }
+    settings_initializing = false;
+    taskEXIT_CRITICAL();
+    if (err != ESP_OK)
+        ESP_LOGE(SETTINGS_TAG, "Factory reset failed: %d", (int)err);
+    return err == ESP_OK;
 }

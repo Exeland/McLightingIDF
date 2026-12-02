@@ -30,17 +30,10 @@
 
 #include "FX.h"
 
-#define millis()  (unsigned long) (esp_timer_get_time() / 1000ULL)
+static uint32_t millis() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
 #define IBN 5100
 #define PALETTE_SOLID_WRAP (paletteBlend == 1 || paletteBlend == 3)
-
-// This entire library runs on color code, and instead of tranlating everything
-// to CRGB, we'll be translating in and out a lot. Hopefully we have a lot of CPU....
-inline uint32_t getColorCode(const CRGB &c) {
-  return(  (c.r << 16) + (c.g << 8) + c.b );
-}
-
 
 /*
  * No blinking. Just plain old static light.
@@ -514,7 +507,6 @@ uint16_t WS2812FX::mode_twinkle(void) {
  * Dissolve function
  */
 uint16_t WS2812FX::dissolve(uint32_t color) {
-  bool wa = (SEGCOLOR(1) != 0 && _brightness < 255); //workaround, can't compare getPixel to color if not full brightness
   
   for (uint16_t j = 0; j <= SEGLEN / 15; j++)
   {
@@ -523,7 +515,7 @@ uint16_t WS2812FX::dissolve(uint32_t color) {
       {
         uint16_t i = random16(SEGLEN);
         if (SEGENV.aux0) { //dissolve to primary/palette
-          if (getPixelColor(i) == SEGCOLOR(1) || wa) {
+          if (getPixelColor(i) == SEGCOLOR(1)) {
             if (color == SEGCOLOR(0))
             {
               setPixelColor(i, color_from_palette(i, true, PALETTE_SOLID_WRAP, 0));
@@ -1483,12 +1475,11 @@ uint16_t WS2812FX::mode_multi_comet(void)
   uint32_t cycleTime = 10 + (uint32_t)(255 - SEGMENT.speed);
   uint32_t it = now / cycleTime;
   if (SEGENV.step == it) return FRAMETIME;
-  if (!SEGENV.allocateData(sizeof(uint16_t) * 8)) return mode_static(); //allocation failed
+  uint16_t* comets = SEGENV.allocateArray<uint16_t>(8);
+  if (!comets) return mode_static();
   
   fade_out(SEGMENT.intensity);
   
-  uint16_t* comets = reinterpret_cast<uint16_t*>(SEGENV.data);
-
   for(uint8_t i=0; i < 8; i++) {
     if(comets[i] < SEGLEN) {
       uint16_t index = comets[i];
@@ -1559,11 +1550,9 @@ typedef struct Oscillator {
 uint16_t WS2812FX::mode_oscillate(void)
 {
   uint8_t numOscillators = 3;
-  uint16_t dataSize = sizeof(oscillator) * numOscillators;
-
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Oscillator* oscillators = SEGENV.allocateArray<Oscillator>(numOscillators);
+  if (!oscillators) return mode_static();
   
-  Oscillator* oscillators = reinterpret_cast<Oscillator*>(SEGENV.data);
 
   if (SEGENV.call == 0)
   {
@@ -2169,11 +2158,9 @@ uint16_t WS2812FX::ripple_base(bool rainbow)
 {
   uint16_t maxRipples = 1 + (SEGLEN >> 2);
   if (maxRipples > 100) maxRipples = 100;
-  uint16_t dataSize = sizeof(ripple) * maxRipples;
-
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Ripple* ripples = SEGENV.allocateArray<Ripple>(maxRipples);
+  if (!ripples) return mode_static();
  
-  Ripple* ripples = reinterpret_cast<Ripple*>(SEGENV.data);
 
   // ranbow background or chosen background, all very dim.
   if (rainbow) {
@@ -2538,7 +2525,7 @@ uint16_t WS2812FX::mode_spots_fade()
 //each needs 12 bytes
 //Spark type is used for popcorn and 1D fireworks
 typedef struct Ball {
-  unsigned long lastBounceTime;
+  uint32_t lastBounceTime;
   float impactVelocity;
   float height;
 } ball;
@@ -2549,10 +2536,9 @@ typedef struct Ball {
 uint16_t WS2812FX::mode_bouncing_balls(void) {
   //allocate segment data
   uint16_t maxNumBalls = 16; 
-  uint16_t dataSize = sizeof(ball) * maxNumBalls;
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Ball* balls = SEGENV.allocateArray<Ball>(maxNumBalls);
+  if (!balls) return mode_static();
   
-  Ball* balls = reinterpret_cast<Ball*>(SEGENV.data);
   
   // number of balls based on intensity setting to max of 7 (cycles colors)
   // non-chosen color is a random color
@@ -2561,7 +2547,7 @@ uint16_t WS2812FX::mode_bouncing_balls(void) {
   float gravity                           = -9.81; // standard value of gravity
   float impactVelocityStart               = sqrt( -2 * gravity);
 
-  unsigned long time = millis();
+  uint32_t time = millis();
 
   if (SEGENV.call == 0) {
     for (uint8_t i = 0; i < maxNumBalls; i++) balls[i].lastBounceTime = time;
@@ -2681,10 +2667,9 @@ typedef struct Spark {
 uint16_t WS2812FX::mode_popcorn(void) {
   //allocate segment data
   uint16_t maxNumPopcorn = 24; 
-  uint16_t dataSize = sizeof(spark) * maxNumPopcorn;
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Spark* popcorn = SEGENV.allocateArray<Spark>(maxNumPopcorn);
+  if (!popcorn) return mode_static();
   
-  Spark* popcorn = reinterpret_cast<Spark*>(SEGENV.data);
 
   float gravity = -0.0001 - (SEGMENT.speed/200000.0); // m/s/s
   gravity *= SEGLEN;
@@ -2704,8 +2689,8 @@ uint16_t WS2812FX::mode_popcorn(void) {
       uint32_t col = color_wheel(popcorn[i].colIndex);
       if (!SEGMENT.palette && popcorn[i].colIndex < NUM_COLORS) col = SEGCOLOR(popcorn[i].colIndex);
       
-      uint16_t ledIndex = popcorn[i].pos;
-      if (ledIndex < SEGLEN) setPixelColor(ledIndex, col);
+      if (popcorn[i].pos >= 0.0f && popcorn[i].pos < SEGLEN)
+        setPixelColor(static_cast<uint16_t>(popcorn[i].pos), col);
     } else { // if kernel is inactive, randomly pop it
       if (random8() < 2) { // POP!!!
         popcorn[i].pos = 0.01f;
@@ -2841,13 +2826,11 @@ typedef struct particle {
 uint16_t WS2812FX::mode_starburst(void) {
   uint8_t numStars = 1 + (SEGLEN >> 3);
   if (numStars > 15) numStars = 15;
-  uint16_t dataSize = sizeof(star) * numStars;
-
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  star* stars = SEGENV.allocateArray<star>(numStars);
+  if (!stars) return mode_static();
   
   uint32_t it = millis();
   
-  star* stars = reinterpret_cast<star*>(SEGENV.data);
   
   float          maxSpeed                = 375.0f;  // Max velocity
   float          particleIgnition        = 250.0f;  // How long to "flash"
@@ -2953,8 +2936,8 @@ uint16_t WS2812FX::mode_exploding_fireworks(void)
   //allocate segment data
   uint16_t numSparks = 2 + (SEGLEN >> 1); 
   if (numSparks > 80) numSparks = 80;
-  uint16_t dataSize = sizeof(spark) * numSparks;
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Spark* sparks = SEGENV.allocateArray<Spark>(numSparks);
+  if (!sparks) return mode_static();
 
   fill(BLACK);
   
@@ -2962,7 +2945,6 @@ uint16_t WS2812FX::mode_exploding_fireworks(void)
   //have fireworks start in either direction based on intensity
   SEGMENT.setOption(SEG_OPTION_REVERSED, SEGENV.step);
   
-  Spark* sparks = reinterpret_cast<Spark*>(SEGENV.data);
   Spark* flare = sparks; //first spark is flare data
 
   float gravity = -0.0004 - (SEGMENT.speed/800000.0); // m/s/s
@@ -3000,7 +2982,7 @@ uint16_t WS2812FX::mode_exploding_fireworks(void)
      */
     int nSparks = flare->pos;
     nSparks = ArduinoConstrain(nSparks, 0, numSparks);
-    static float dying_gravity;
+    float& dying_gravity = SEGENV.effectState;
   
     // initialize sparks
     if (SEGENV.aux0 == 2) {
@@ -3064,15 +3046,12 @@ uint16_t WS2812FX::mode_exploding_fireworks(void)
 uint16_t WS2812FX::mode_drip(void)
 {
   //allocate segment data
-  uint16_t numDrops = 4; 
-  uint16_t dataSize = sizeof(spark) * numDrops;
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  Spark* drops = SEGENV.allocateArray<Spark>(4);
+  if (!drops) return mode_static();
 
   fill(SEGCOLOR(1));
-  
-  Spark* drops = reinterpret_cast<Spark*>(SEGENV.data);
 
-  numDrops = 1 + (SEGMENT.intensity >> 6);
+  const uint16_t numDrops = 1 + (SEGMENT.intensity >> 6);
 
   float gravity = -0.001 - (SEGMENT.speed/50000.0);
   gravity *= SEGLEN;
@@ -3208,7 +3187,7 @@ uint16_t WS2812FX::mode_heartbeat(void) {
   bri_lower = bri_lower * 2042 / (2048 + SEGMENT.intensity);
   SEGENV.aux1 = bri_lower;
 
-  unsigned long beatTimer = millis() - SEGENV.step;
+  uint32_t beatTimer = millis() - SEGENV.step;
   if((beatTimer > secondBeat) && !SEGENV.aux0) { // time for the second beat?
     SEGENV.aux1 = UINT16_MAX; //full bri
     SEGENV.aux0 = 1;
@@ -3277,7 +3256,7 @@ uint16_t WS2812FX::mode_pacifica()
   //static uint16_t sCIStart1, sCIStart2, sCIStart3, sCIStart4;
   //uint32_t deltams = 26 + (SEGMENT.speed >> 3);
   uint32_t deltams = (FRAMETIME >> 2) + ((FRAMETIME * SEGMENT.speed) >> 7);
-  uint64_t deltat = (now >> 2) + ((now * SEGMENT.speed) >> 7);
+  const uint32_t deltat = (now >> 2) + ((now * SEGMENT.speed) >> 7);
   now = deltat;
 
   uint16_t speedfactor1 = beatsin16(3, 179, 269);
@@ -3383,7 +3362,7 @@ uint16_t WS2812FX::mode_sunrise() {
 	  if (durMins > 60) durMins -= 60;
 	  uint32_t s10Target = durMins * 600;
 	  if (s10SinceStart > s10Target) s10SinceStart = s10Target;
-	  stage = ArduinoMap(s10SinceStart, 0, s10Target, 0, 0xFFFF);
+	  stage = s10SinceStart * 65535U / s10Target;
 	  if (SEGMENT.speed > 60) stage = 0xFFFF - stage; //sunset
   }
   
@@ -3392,7 +3371,7 @@ uint16_t WS2812FX::mode_sunrise() {
     //default palette is Fire
     uint32_t c = color_from_palette(0, false, true, 255); //background
 
-    uint16_t wave = triwave16((i * stage) / SEGLEN);
+    uint16_t wave = triwave16((static_cast<uint32_t>(i) * stage) / SEGLEN);
 
     wave = (wave >> 8) + ((wave * SEGMENT.intensity) >> 15);
 
@@ -3415,20 +3394,19 @@ uint16_t WS2812FX::mode_sunrise() {
 uint16_t WS2812FX::phased_base(uint8_t moder) {                  // We're making sine waves here. By Andrew Tuline.
 
   uint8_t allfreq = 16;                                          // Base frequency.
-  //float* phasePtr = reinterpret_cast<float*>(SEGENV.step);       // Phase change value gets calculated.
-  static float phase = 0;//phasePtr[0];
+  float& phase = SEGENV.effectState;
   uint8_t cutOff = (255-SEGMENT.intensity);                      // You can change the number of pixels.  AKA INTENSITY (was 192).
   uint8_t modVal = 5;//SEGMENT.fft1/8+1;                         // You can change the modulus. AKA FFT1 (was 5).
 
   uint8_t index = now/64;                                    // Set color rotation speed
   phase += SEGMENT.speed/32.0;                                   // You can change the speed of the wave. AKA SPEED (was .4)
-  //phasePtr[0] = phase; 
+  if (phase >= 512.0f) phase -= 512.0f; // Phase contributes a multiple of 256 to the wave.
 
   for (int i = 0; i < SEGLEN; i++) {
     if (moder == 1) modVal = (inoise8(i*10 + i*10) /16);         // Let's randomize our mod length with some Perlin noise.
     uint16_t val = (i+1) * allfreq;                              // This sets the frequency of the waves. The +1 makes sure that leds[0] is used.
     if (modVal == 0) modVal = 1;
-    val += phase * (i % modVal +1) /2;                           // This sets the varying phase change of the waves. By Andrew Tuline.
+    val += static_cast<uint16_t>(phase * (i % modVal + 1) / 2);                           // This sets the varying phase change of the waves. By Andrew Tuline.
     uint8_t b = cubicwave8(val);                                 // Now we make an 8 bit sinewave.
     b = (b > cutOff) ? (b - cutOff) : 0;                         // A ternary operator to cutoff the light.
     setPixelColor(i, color_blend(SEGCOLOR(1), color_from_palette(index, false, false, 0), b));
@@ -3453,7 +3431,8 @@ uint16_t WS2812FX::mode_phased_noise(void) {
 
 
 uint16_t WS2812FX::mode_twinkleup(void) {                 // A very short twinkle routine with fade-in and dual controls. By Andrew Tuline.
-  random16_set_seed(535);                                 // The randomizer needs to be re-set each time through the loop in order for the same 'random' numbers to be the same each time through.
+  const uint16_t seed = SEGENV.rng;
+  SEGENV.rng = 535;
 
   for (int i = 0; i<SEGLEN; i++) {
     uint8_t ranstart = random8();                         // The starting value (aka brightness) for each pixel. Must be consistent each time through the loop for this to work.
@@ -3462,6 +3441,7 @@ uint16_t WS2812FX::mode_twinkleup(void) {                 // A very short twinkl
     setPixelColor(i, color_blend(SEGCOLOR(1), color_from_palette(i*20, false, PALETTE_SOLID_WRAP, 0), pixBri));
   }
 
+  SEGENV.rng = seed;
   return FRAMETIME;
 }
 
@@ -3471,10 +3451,9 @@ uint16_t WS2812FX::mode_noisepal(void) {                                    // S
   uint16_t scale = 15 + (SEGMENT.intensity >> 2); //default was 30
   //#define scale 30
 
-  uint16_t dataSize = sizeof(CRGBPalette16) * 2; //allocate space for 2 Palettes
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
+  CRGBPalette16* palettes = SEGENV.allocateArray<CRGBPalette16>(2);
+  if (!palettes) return mode_static();
 
-  CRGBPalette16* palettes = reinterpret_cast<CRGBPalette16*>(SEGENV.data);
 
   uint16_t changePaletteMs = 4000 + SEGMENT.speed *10; //between 4 - 6.5sec
   if (millis() - SEGENV.step > changePaletteMs)
@@ -3588,8 +3567,8 @@ uint16_t WS2812FX::mode_chunchun(void)
 typedef struct Spotlight {
   float speed;
   uint8_t colorIdx;
-  int16_t position;
-  unsigned long lastUpdateTime;
+  int32_t position;
+  uint32_t lastUpdateTime;
   uint8_t width;
   uint8_t type;
 } spotlight;
@@ -3612,25 +3591,25 @@ typedef struct Spotlight {
 uint16_t WS2812FX::mode_dancing_shadows(void)
 {
   uint8_t numSpotlights = ArduinoMap(SEGMENT.intensity, 0, 255, 2, 50);
-  bool initialize = SEGENV.aux0 != numSpotlights;
-  SEGENV.aux0 = numSpotlights;
+  const bool initialize = SEGENV.aux0 != numSpotlights;
 
-  uint16_t dataSize = sizeof(spotlight) * numSpotlights;
-  if (!SEGENV.allocateData(dataSize)) return mode_static(); //allocation failed
-  Spotlight* spotlights = reinterpret_cast<Spotlight*>(SEGENV.data);
+  Spotlight* spotlights = SEGENV.allocateArray<Spotlight>(numSpotlights);
+  if (!spotlights) return mode_static();
+  SEGENV.aux0 = numSpotlights;
 
   fill(BLACK);
 
-  unsigned long time = millis();
+  uint32_t time = millis();
   bool respawn = false;
 
   for (uint8_t i = 0; i < numSpotlights; i++) {
     if (!initialize) {
       // advance the position of the spotlight
-      int16_t delta = (float)(time - spotlights[i].lastUpdateTime) *
-                  (spotlights[i].speed * ((1.0 + SEGMENT.speed)/100.0));
-
-      if (abs(delta) >= 1) {
+      const float movement = (time - spotlights[i].lastUpdateTime) *
+                             (spotlights[i].speed * ((1.0f + SEGMENT.speed) / 100.0f));
+      const int32_t bound = SEGLEN + 2 * spotlights[i].width + 3;
+      const int32_t delta = ArduinoConstrain(movement, -bound, bound);
+      if (delta) {
         spotlights[i].position += delta;
         spotlights[i].lastUpdateTime = time;
       }

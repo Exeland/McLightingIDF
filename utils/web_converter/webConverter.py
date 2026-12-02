@@ -1,376 +1,303 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# pip install css-html-js-minify
 # Created by: xdavidhu
+# Refactored for McLightingIDF.
 
-import os
-import gzip
 import argparse
-import binascii
-from pathlib import Path, PurePath
-from css_html_js_minify import process_single_html_file, process_single_js_file, process_single_css_file, html_minify, js_minify, css_minify
-
-TYPEDEF_PAGE = "typedef struct {\n  char*        page;\n  int          size;\n} t_page_data;\n\ntypedef struct {\n  const char*  url;\n  int          type;\n  void*        data;\n} t_http_page_url;"
-
-def compress_html_files(html_files, compressed):
-    progmem_definitions = ""
-    if not os.path.exists(str(compressed)):
-        os.mkdir(str(compressed))
-    for file in html_files:
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed), str(base_file)))
-        print("[+] Minifying " + base_file + "...")
-        process_single_html_file(original_file, output_path=new_file)
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(new_file, encoding='UTF-8')
-        content = f_in.read()
-        f_in.close()
-        os.remove(new_file)
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content.encode("UTF-8"))
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-    
-    return progmem_definitions
-
-def compress_png_files(png_files, compressed_png):
-    progmem_definitions = ""
-    if not os.path.exists(str(compressed_png)):
-        os.mkdir(str(compressed_png))   
-    for file in png_files:
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed_png), str(base_file)))
-        # print("[+] Minifying " + base_file + "...")
-        # process_single_html_file(original_file, output_path=new_file)
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(original_file, 'rb')
-        content = f_in.read()
-        f_in.close()
-        # # os.remove(new_file)
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content)
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-    
-    return progmem_definitions
-
-def compress_ico_files(ico_files, compressed_ico):
-    progmem_definitions = ""
-    if not os.path.exists(str(compressed_ico)):
-        os.mkdir(str(compressed_ico))
-    for file in ico_files:
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed_ico), str(base_file)))
-        # print("[+] Minifying " + base_file + "...")
-        # process_single_html_file(original_file, output_path=new_file)
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(original_file, 'rb')
-        content = f_in.read()
-        f_in.close()
-        # # os.remove(new_file)
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content)
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-
-    return progmem_definitions
-
-def compress_css_files(css_files, compressed):
-    progmem_definitions = ""
-    if not os.path.exists(str(compressed)):
-        os.mkdir(str(compressed))
-    for file in css_files:
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed), str(base_file)))
-        print("[+] Minifying " + base_file + "...")
-        process_single_css_file(original_file, output_path=new_file)
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(new_file, encoding='UTF-8')
-        content = f_in.read()
-        f_in.close()
-        os.remove(new_file)
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content.encode("UTF-8"))
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-        # copy_files_function += '  if(!LittleFS.exists("/web/' + base_file + '.gz") || force) progmemToSpiffs(' + array_name + ', sizeof(' + array_name + '), "/web/' + base_file + '.gz");\n'
-        # webserver_events += 'server.on("/' + base_file + '", HTTP_GET, [](){\n  sendProgmem(' + array_name + ', sizeof(' + array_name + '), W_CSS);\n});\n'
-
-    return progmem_definitions
-
-def compress_js_files(js_files, compressed):
-    progmem_definitions = ""
-    
-    if not os.path.exists(str(compressed)):
-        os.mkdir(str(compressed))
-    for file in js_files:
-        q = PurePath('js')
-        compressed_js = compressed / q
-        if not os.path.exists(str(compressed_js)):
-            os.mkdir(str(compressed_js))
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed_js), str(base_file)))
-        #print("[+] Minifying " + base_file + "...")
-        process_single_js_file(original_file, output_path=new_file)
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(original_file, encoding='UTF-8')
-        content = f_in.read()
-        f_in.close()
-        os.remove(new_file)
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content.encode("UTF-8"))
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-        # copy_files_function += '  if(!LittleFS.exists("/web/js/' + base_file + '.gz") || force) progmemToSpiffs(' + array_name + ', sizeof(' + array_name + '), "/web/js/' + base_file + '.gz");\n'
-        # webserver_events += 'server.on("/js/' + base_file + '", HTTP_GET, [](){\n  sendProgmem(' + array_name + ', sizeof(' + array_name + '), W_JS);\n});\n'
-
-    return progmem_definitions
-
-    
-def compress_json_files(json_files, compressed_json):
-    progmem_definitions = ""
-    
-    if not os.path.exists(str(compressed_json)):
-        os.mkdir(str(compressed_json))
-
-    for file in json_files:
-        base_file = os.path.basename(str(file))
-        original_file = str(file)
-        new_file = str(os.path.join(str(compressed_json), str(base_file)))
-        print("[+] Compressing " + base_file + "...")
-        f_in = open(original_file, encoding='UTF-8')
-        content = f_in.read()
-        f_in.close()
-        with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-            fo.write(content.encode("UTF-8"))
-        f_in = open(new_file + ".gz", 'rb')
-        content = f_in.read()
-        f_in.close()
-        array_name = base_file.replace(".", "")
-        hex_formatted_content = ""
-        hex_content = binascii.hexlify(content)
-        hex_content = hex_content.decode("UTF-8")
-        hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-        for char in hex_content:
-            hex_formatted_content += "0x" + char + ", "
-        hex_formatted_content = hex_formatted_content[:-2]
-        progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-
-    return progmem_definitions
-
-def compress_license_file(license_file_path, compressed):
-    progmem_definitions = ""
-    
-    if not os.path.exists(str(compressed)):
-        os.mkdir(str(compressed))
-    
-    base_file = os.path.basename(license_file_path)
-    new_file = str(os.path.join(str(compressed), str("LICENSE")))
-    print("[+] Compressing " + base_file + "...")
-    f_in = open(license_file_path, encoding='UTF-8')
-    content = f_in.read()
-    f_in.close()
-    with gzip.GzipFile(new_file + ".gz", mode='w') as fo:
-        fo.write(content.encode("UTF-8"))
-    f_in = open(new_file + ".gz", 'rb')
-    content = f_in.read()
-    f_in.close()
-    array_name = base_file.replace(".", "")
-    hex_formatted_content = ""
-    hex_content = binascii.hexlify(content)
-    hex_content = hex_content.decode("UTF-8")
-    hex_content = [hex_content[i:i+2] for i in range(0, len(hex_content), 2)]
-    for char in hex_content:
-        hex_formatted_content += "0x" + char + ", "
-    hex_formatted_content = hex_formatted_content[:-2]
-    progmem_definitions += "const char " + array_name + "[] ICACHE_RODATA_ATTR = {" + hex_formatted_content + "};\n"
-    # copy_files_function += '    if(!LittleFS.exists("/web/' + base_file + '.gz") || force) progmemToSpiffs(' + array_name + ', sizeof(' + array_name + '), "/web/' + base_file + '.gz");\n'
-
-    return progmem_definitions
-
-def _DEF_PAGE_URL(file, _relative_path):
-    _base_file = os.path.basename(file)
-    _ext_name = os.path.splitext(_base_file)
-    _ext_name = _ext_name[1]
-    _ext_name = _ext_name[1:]
-    _url_name = _base_file.replace(".", "")
-    str_url = "http_" + _url_name + "_url"
-    str_page_data = "page_data_" + _url_name
-    str = "const char " + str_url + "[] ICACHE_RODATA_ATTR = CONFIG_WEBAPP_LOCATION \"" + _relative_path + "\";\n"
-    str += "const t_page_data " + str_page_data + "= {.page = (void*) " + _url_name +",.size = sizeof(" + _url_name + ")};\n"
-    str += "#define DEFF_PAGE_URL_" + _url_name.upper() + " { .url = " + str_url +", .type= DEFF_HTTP_PAGE_TYPE_GZIP_" + _ext_name.upper() +", .data=(void*) &"+ str_page_data + "}\n"
-    return str
-
-#define DEFF_PAGE_URL(_url, _type, _data) {.url=(_url),.type=(_type),.data=(void*)(_data)}
-
-def progmem_file_url(file, root_path):
-    progmem_definitions = ""
-    relative_path = os.path.relpath(file, root_path)
-    relative_path = relative_path.replace("\\", "/")
-    progmem_definitions += _DEF_PAGE_URL(file, relative_path) + "\n"
-    return progmem_definitions
+import gzip
+import io
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+from pathlib import Path
 
 
-def progmem_files_url(files_for_url, root_path):
-    progmem_definitions = ""
-    for file in files_for_url:
-        progmem_definitions += progmem_file_url(file, root_path)
-    
-    return progmem_definitions
+# Preserve the legacy output layout and C symbol names.
+ASSET_DIRS = {
+    '.html': '', '.css': '', '.js': 'js', '.json': 'json',
+    '.lang': 'lang', '.png': 'images', '.ico': 'images',
+}
+IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
+# Match only brace-initialized arrays. URL strings and other metadata can
+# have exactly the same declaration prefix, but are not embedded payloads.
+DECL_PREFIX = (r'(?<![A-Za-z0-9_])const\s+char\s+(?P<name>[A-Za-z_]\w*)'
+               r'\s*\[\s*\]\s+ICACHE_RODATA_ATTR\s*=\s*')
+PAYLOAD = re.compile(
+    r'(?P<prefix>' + DECL_PREFIX + r')\{(?P<body>[^{}]*)\}(?P<end>\s*;)',
+    re.ASCII
+)
+DECLARATION = re.compile(DECL_PREFIX, re.ASCII)
+C_LEXICAL = re.compile(r'/\*.*?\*/|//[^\r\n]*|"(?:\\.|[^"\\])*"|'
+                       r"'(?:\\.|[^'\\])*'", re.DOTALL)
+BYTE_LIST = re.compile(r'\s*(?:0[xX][0-9a-fA-F]{1,2}\s*(?:,\s*0[xX][0-9a-fA-F]{1,2}\s*)*,?)?\s*\Z')
+JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+', re.DOTALL)
 
 
+def gzip_bytes(content):
+    # No original filename, timestamp or platform-dependent OS header.
+    output = io.BytesIO()
+    with gzip.GzipFile(filename='', mode='wb', fileobj=output,
+                       compresslevel=9, mtime=0) as stream:
+        stream.write(content)
+    return output.getvalue()
 
-def main(project_dir):
-    license_file_path = str(os.path.join(str(project_dir), "LICENSE"))
-    temp = PurePath('user_components/http_app')
-    webfiles_h_file_path = str(os.path.join(str(project_dir / temp), "webfiles.h"))
 
-    dir_web_files = project_dir / PurePath('web_interface')
-    datadir = project_dir / temp / PurePath('data')
-    compressed = datadir / PurePath('web')
+def c_array_body(data, newline):
+    rows = (', '.join(f'0x{byte:02x}' for byte in data[i:i + 16])
+            for i in range(0, len(data), 16))
+    return newline + (',' + newline).join('    ' + row for row in rows) + newline
 
-    if not os.path.exists(str(datadir)):
-        os.mkdir(str(datadir))
 
-    html_files = []
-    css_files = []
-    js_files = []
-    json_files = []
-    lang_files = []
-    png_files = []
-    ico_files = []
-    progmem_definitions = ""
+def reject_constant(value):
+    raise ValueError(f'non-JSON constant: {value}')
 
-    filelist = Path(dir_web_files).glob('**/*')
-    for x in filelist:
-        if x.is_file():
-            if x.parts[-2] == "compressed" or x.parts[-3] == "compressed":
+
+def compact_json(content):
+    text = content.decode('utf-8')
+    # Validate without changing numeric tokens, escape sequences or key order.
+    json.loads(text, parse_constant=reject_constant)
+    return JSON_TOKEN.sub(lambda m: m[0] if m[0].startswith('"') else '', text).encode('utf-8')
+
+
+def is_relative_to(path, parent):
+    """Path containment, compatible with Python 3.6+ (also on Windows)."""
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
+def find_assets(root):
+    source = root / 'web_interface'
+    if not source.is_dir():
+        raise ValueError(f'Missing web directory: {source}')
+    source_resolved = source.resolve()
+    assets = {}
+    # Prune hidden and generated directories before scanning their contents.
+    # Editor configuration (e.g. .vscode/settings.json) is not a web asset.
+    for directory, dirs, files in os.walk(str(source), followlinks=False):
+        dirs[:] = sorted(name for name in dirs
+                         if not name.startswith('.') and name.lower() != 'compressed')
+        for filename in sorted(files):
+            if filename.startswith('.'):
                 continue
-            if x.suffix == ".html":
-                html_files.append(x)
-            elif x.suffix == ".css":
-                css_files.append(x)
-            elif x.suffix == ".js":
-                js_files.append(x)
-            elif x.suffix == ".json":
-                json_files.append(x)
-            elif x.suffix == ".lang":
-                lang_files.append(x)
-            elif x.suffix == ".png":
-                png_files.append(x)
-            elif x.suffix == ".ico":
-                ico_files.append(x)
-    
-    progmem_definitions += compress_html_files(html_files, compressed)
-    progmem_definitions += compress_css_files(css_files, compressed)
-    progmem_definitions += compress_js_files(js_files, compressed)
-    progmem_definitions += compress_png_files(png_files, compressed / PurePath('images'))
-    progmem_definitions += compress_ico_files(ico_files, compressed / PurePath('images'))
-    progmem_definitions += compress_json_files(json_files, compressed / PurePath('json'))
-    progmem_definitions += compress_json_files(lang_files, compressed / PurePath('lang'))
-    progmem_definitions += compress_license_file(license_file_path, compressed)
-    progmem_definitions += "\n"
-    progmem_definitions += progmem_files_url(html_files, dir_web_files)
-    progmem_definitions += progmem_files_url(js_files, dir_web_files)
-    progmem_definitions += progmem_files_url(css_files, dir_web_files)
-    progmem_definitions += progmem_files_url(png_files, dir_web_files)
-    progmem_definitions += progmem_files_url(ico_files, dir_web_files)
-    progmem_definitions += progmem_files_url(json_files, dir_web_files)
-    progmem_definitions += progmem_files_url(lang_files, dir_web_files)
+            path = Path(directory) / filename
+            relative = path.relative_to(source)
+            suffix = path.suffix.lower()
+            if suffix not in ASSET_DIRS or not path.is_file():
+                continue
+            if path.is_symlink() or not is_relative_to(path.resolve(), source_resolved):
+                raise ValueError(f'External/symlink asset is not supported: {path}')
+            name = path.name.replace('.', '')
+            if not IDENTIFIER.fullmatch(name):
+                raise ValueError(f'Invalid legacy C symbol {name!r}: {relative}')
+            if name in assets:
+                raise ValueError(f'Duplicate C symbol {name}: {assets[name][0]} and {path}')
+            assets[name] = (path, Path(ASSET_DIRS[suffix]) / (path.name + '.gz'))
+    if 'LICENSE' in assets:
+        raise ValueError('Asset symbol LICENSE conflicts with repository LICENSE')
+    assets['LICENSE'] = (root / 'LICENSE', Path('LICENSE.gz'))
+    return assets
 
-    print("[+] Saving everything into webfiles.h...")
-    f = open(webfiles_h_file_path, 'w')
-    f.write("#ifndef _WEBFILES_H_\n")
-    f.write("#define _WEBFILES_H_\n")
-    f.write("\n")
-    f.write("#ifndef ICACHE_RODATA_ATTR\n")
-    f.write("#define ICACHE_RODATA_ATTR \n")
-    f.write("#endif\n")
-    f.write('\n' + TYPEDEF_PAGE + '\n\n')
-    f.write(progmem_definitions)
-    f.write("\n")
-    f.write("#endif //_WEBFILES_H_")
-    f.close()
 
-    print("\n[+] Done, happy uploading :)")
+def mask_header(text):
+    """Hide comments and literals without changing offsets or line numbers.
 
+    Literals become non-whitespace so they cannot pass byte-list validation.
+    Comments become whitespace, allowing comments within array initializers.
+    """
+    def mask(match):
+        token = match[0]
+        replacement = ' ' if token.startswith('/') else '@'
+        return ''.join(c if c in '\r\n' else replacement for c in token)
+
+    return C_LEXICAL.sub(mask, text)
+
+
+def inspect_header(text):
+    masked = mask_header(text)
+    matches = []
+    metadata = []
+    for decl in DECLARATION.finditer(masked):
+        name = decl['name']
+        line = text.count('\n', 0, decl.start()) + 1
+        pos = decl.end()
+        if pos >= len(masked) or masked[pos] in ';}':
+            raise ValueError(f'Missing initializer for {name} at webfiles.h:{line}')
+        if masked[pos] != '{':
+            # The legacy converter did not replace string/macro initializers.
+            metadata.append((name, line))
+            continue
+        match = PAYLOAD.match(masked, decl.start())
+        if match is None:
+            raise ValueError(f'Malformed payload {name} at webfiles.h:{line}: '
+                             'expected a byte initializer ending in };')
+        if not BYTE_LIST.fullmatch(match['body']):
+            raise ValueError(f'Unsupported array initializer: {name} at webfiles.h:{line}')
+        matches.append(match)
+    names = [m['name'] for m in matches]
+    if not names:
+        raise ValueError('No embedded payloads found in webfiles.h')
+    if len(set(names)) != len(names):
+        raise ValueError('Duplicate payload declarations in webfiles.h')
+    if set(names).intersection(name for name, _ in metadata):
+        raise ValueError('Duplicate payload and metadata declarations in webfiles.h')
+    return matches, metadata
+
+
+def parse_header(text):
+    matches, _ = inspect_header(text)
+    return [m['name'] for m in matches]
+
+
+def load_minifiers():
+    dependencies = Path(__file__).resolve().with_name('.deps')
+    if dependencies.is_dir():
+        sys.path.insert(0, str(dependencies))
+    try:
+        from css_html_js_minify.minify import (process_single_html_file,
+                                               process_single_css_file)
+    except ImportError as error:
+        raise ValueError(
+            f'Cannot load optional minifier: {error}. Install the repository '
+            'requirements into utils/web_converter/.deps, or omit --minify.'
+        ) from error
+    return {'.html': process_single_html_file, '.css': process_single_css_file}
+
+
+def compress_asset(path, minifiers):
+    content = path.read_bytes()
+    suffix = path.suffix.lower()
+    if suffix in ('.json', '.lang'):
+        try:
+            content = compact_json(content)
+        except (ValueError, UnicodeError) as error:
+            raise ValueError(f'Invalid JSON in {path}: {error}') from error
+    elif suffix in ('.html', '.css', '.js'):
+        content.decode('utf-8')  # Fail on invalid source encoding.
+    compressed = gzip_bytes(content)
+    if suffix in minifiers:
+        # Never allow the external tool to modify the original web source.
+        with tempfile.TemporaryDirectory(prefix='web-minify-') as tmp:
+            original = Path(tmp) / path.name
+            result = Path(tmp) / ('minified' + suffix)
+            original.write_bytes(content)
+            minifiers[suffix](str(original), output_path=str(result))
+            candidate = gzip_bytes(result.read_bytes())
+            if len(candidate) < len(compressed):
+                compressed = candidate
+    return compressed
+
+
+def atomic_write(path, data):
+    if path.exists() and path.read_bytes() == data:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        if path.exists():
+            os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temp, path)
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+    return True
+
+
+def convert(root, minify=False, all_assets=False, check=False):
+    component = root / 'user_components' / 'http_app'
+    header = component / 'webfiles.h'
+    output = component / 'data' / 'web'
+    if header.is_symlink():
+        raise ValueError(f'Header must not be a symlink: {header}')
+    original = header.read_bytes().decode('utf-8')
+    newline = '\r\n' if '\r\n' in original else '\n'
+    matches, metadata = inspect_header(original)
+    names = [m['name'] for m in matches]
+    assets = find_assets(root)
+    for name, line in metadata:
+        if name in assets:
+            raise ValueError(f'Asset {name} at webfiles.h:{line} has a non-byte initializer; '
+                             'refusing to skip an existing asset')
+    if metadata:
+        print('  Preserving non-payload declarations: ' + ', '.join(
+            f'{name} (line {line})' for name, line in metadata))
+    missing = [name for name in names if name not in assets or not assets[name][0].is_file()]
+    if missing:
+        raise ValueError('Missing web assets for header symbols: ' + ', '.join(missing))
+    minifiers = load_minifiers() if minify else {}
+    selected = list(assets) if all_assets else names
+    payloads = {}
+    outputs = {}
+    # Preflight all inputs and build every payload before touching output files.
+    output_resolved = output.resolve()
+    for name in selected:
+        source, relative = assets[name]
+        dest = output / relative
+        if dest.is_symlink() or not is_relative_to(dest.resolve(), output_resolved):
+            raise ValueError(f'Unsafe output path: {dest}')
+        if dest in outputs:
+            raise ValueError(f'Duplicate output path: {dest}')
+        payloads[name] = compress_asset(source, minifiers)
+        outputs[dest] = payloads[name]
+        print(f'  {name:24s} {source.stat().st_size:7d} -> {len(payloads[name]):6d} B gzip')
+    # Use offsets in the original text so declarations, comments outside the
+    # initializers, route macros and whitespace remain byte-for-byte identical.
+    parts = []
+    cursor = 0
+    for match in matches:
+        start, end = match.span('body')
+        parts.extend((original[cursor:start], c_array_body(payloads[match['name']], newline)))
+        cursor = end
+    parts.append(original[cursor:])
+    updated = ''.join(parts).encode('utf-8')
+    outputs[header] = updated  # Publish the firmware header last.
+    changed = [path for path, data in outputs.items()
+               if not path.is_file() or path.read_bytes() != data]
+    if check:
+        for path in changed:
+            print(f'  OUTDATED: {path.relative_to(root)}')
+    else:
+        for path in changed:
+            atomic_write(path, outputs[path])
+    ignored = sorted(set(assets) - set(names))
+    if ignored:
+        print('  Not embedded in header: ' + ', '.join(ignored))
+    if output.is_dir():
+        stale = sorted(path.relative_to(output).as_posix() for path in output.rglob('*.gz')
+                       if path.is_file() and path not in outputs)
+        if stale:
+            print('  Existing unselected gzip files (not deleted): ' + ', '.join(stale))
+    print(f'Embedded: {len(names)} assets, {sum(len(payloads[n]) for n in names)} B gzip; '
+          f'{len(changed)} output file(s) ' + ('outdated' if check else 'updated'))
+    return 1 if check and changed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Pack McLightingIDF web assets into webfiles.h')
+    parser.add_argument('--repopath', type=Path, default=Path(__file__).resolve().parents[2],
+                        help='repository root (default: relative to installed script)')
+    parser.add_argument('--minify', action='store_true',
+                        help='enable optional legacy HTML/CSS minifier')
+    parser.add_argument('--all-assets', action='store_true',
+                        help='also produce gzip files for assets not embedded in webfiles.h')
+    parser.add_argument('--check', action='store_true', help='check generated files without writing')
+    args = parser.parse_args(argv)
+    try:
+        return convert(args.repopath.resolve(), args.minify, args.all_assets, args.check)
+    except (OSError, ValueError, UnicodeError) as error:
+        print(f'webConverter: {error}', file=sys.stderr)
+        return 2
 
 
 if __name__ == '__main__':
-    # execute only if run as the entry point into the program
-    try:
-        from css_html_js_minify.minify import process_single_html_file, process_single_js_file, process_single_css_file
-    except ModuleNotFoundError:
-        print("\n[!] Requirements are not satisfied. Please install the 'css-html-js-minify' package by running 'sudo python3 -m pip install css-html-js-minify'.\n")
-        exit()
-    
-    parser = argparse.ArgumentParser(usage="webConverter.py --repopath [path-to-repo]")
-    parser.add_argument("--repopath", type=str, help='Path to the repo, if not set make sure to run the script from [repo]/utils/web_converter_python/ directory')
-
-    print("\nwebConverter by @xdavidhu\nModified by Exeland\n")
-
-    args = parser.parse_args()
-    if args.repopath != None:
-        project_dir = args.repopath
-        print("[+] Using manual path '" + args.repopath + "'\n")
-    else:
-        p = Path.cwd()
-        # project_dir = p.parent
-        project_dir = p
-
-    main(project_dir)
+    sys.exit(main())

@@ -1,1195 +1,922 @@
 /*
- * http_app.c
- *
- *  Created on: Jul 2, 2021
- *      Author: exeland
+ * @FilePath: http_app.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-01
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
  */
-/*
-Copyright (c) 2017-2020 Tony Pottier
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-@file http_app.c
-@author Tony Pottier
-@brief Defines all functions necessary for the HTTP server to run.
-
-Contains the freeRTOS task for the HTTP listener and all necessary support
-function to process requests, decode URLs, serve files, etc. etc.
-
-@note http_server task cannot run without the wifi_manager task!
-@see https://idyl.io
-@see https://github.com/tonyp7/esp32-wifi-manager
-*/
-/* An HTTP GET handler */
-
-#include <esp_wifi.h>
-#include <esp_event.h>
-// #include <esp_event_loop.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <arpa/inet.h>
 #include <esp_log.h>
-#include <esp_system.h>
-// #include <nvs_flash.h>
 #include <sys/param.h>
 #include <sys/socket.h>
 
 #include <esp_http_server.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/timers.h"
+
 #include "../json_maker/json_maker.h"
 #include "../wifi_manager/wifi_manager.h"
 #include "../shell/shell.h"
 #include "../settings/settings.h"
 #include "../ota_http_updater/ota_http_updater.h"
-#include "../storage_user/storage_user.h"
 
-#include "urlencode.h"
 #include "http_app.h"
 
+/* Module configuration */
+#define HTTP_OTA_BUFFER_SIZE 4096U
+#define HTTP_OTA_IDLE_MS 15000U
+#define HTTP_OTA_TOTAL_MS 180000U
+#define HTTP_SESSION_MS 300000U
+#define HTTP_COMMAND_SIZE 96U
+#define HTTP_HOST_SIZE 64U
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+/* HTTP rendering configuration: single source of truth.
+ * X(type, id, handler, status, content_type, header1, value1, header2, value2)
+ * A NULL handler means the response is generated outside page dispatch.
+ * A named header with a NULL value uses the runtime redirect location.
+ * Keep page IDs stable for webfiles.h. */
+#define HTTP_PAGE_RENDERING(X)                                                               \
+  X(HTTP_RESPONSE_REDIRECT, 0x00, NULL, "302 Found", NULL,                                   \
+    "Location", NULL, "Cache-Control", "no-store")                                           \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_HTML, 0x01, http_get_gzip_page, "200 OK", "text/html",          \
+    "Content-Encoding", "gzip", "Cache-Control", "no-store")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_CSS, 0x02, http_get_gzip_page, "200 OK", "text/css",            \
+    "Content-Encoding", "gzip", "Cache-Control", "no-cache")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_JS, 0x03, http_get_gzip_page, "200 OK", "text/javascript",      \
+    "Content-Encoding", "gzip", "Cache-Control", "no-cache")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_JSON, 0x04, http_get_gzip_page, "200 OK", "application/json",   \
+    "Content-Encoding", "gzip", "Cache-Control", "no-cache")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_JSON, 0x05, http_get_json, "200 OK", "application/json",             \
+    "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0", "Pragma", "no-cache") \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_LANG, 0x06, http_get_gzip_lang, "200 OK", "application/json",   \
+    "Content-Encoding", "gzip", "Cache-Control", "no-store")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_GZIP_ICO, 0x07, http_get_gzip_page, "200 OK", "image/x-icon",        \
+    "Content-Encoding", "gzip", "Cache-Control", "no-cache")                                 \
+  X(DEFF_HTTP_PAGE_TYPE_CMND, 0x08, NULL, "200 OK", "text/plain",                            \
+    "Cache-Control", "no-store", NULL, NULL)                                                 \
+  X(HTTP_RESPONSE_UNAVAILABLE, 0x09, NULL, "503 Service Unavailable", "text/plain",          \
+    "Cache-Control", "no-store", NULL, NULL)                                                 \
+  X(HTTP_RESPONSE_MODES, 0x0a, http_get_modes, "200 OK", "application/json",                  \
+    "Cache-Control", "no-store", NULL, NULL)
+
+#define HTTP_RENDER_ENUM(id, number, handler, status, mime, h1, v1, h2, v2) id = number,
+typedef enum
+{
+  HTTP_PAGE_RENDERING(HTTP_RENDER_ENUM)
+  HTTP_RESPONSE_TYPE_COUNT
+} t_http_response_type;
+#undef HTTP_RENDER_ENUM
+
 #include "webfiles.h"
+#include "../WS2812FX-idf/ws2812fx_modes.h"
 
-#define BUFFER_SIZE (0x2000)
+/* Private macros */
+#define DEFF_PAGE_URL(_url, _type, _data) \
+  {.url = (_url), .type = (_type), .data = (void *)(_data)}
 
-#define DEFF_HTTP_PAGE_TYPE_GZIP_HTML (0x01)
-#define DEFF_HTTP_PAGE_TYPE_GZIP_CSS  (0x02)
-#define DEFF_HTTP_PAGE_TYPE_GZIP_JS   (0x03)
-#define DEFF_HTTP_PAGE_TYPE_GZIP_JSON (0x04)
-#define DEFF_HTTP_PAGE_TYPE_JSON      (0x05)
-#define DEFF_HTTP_PAGE_TYPE_GZIP_LANG (0x06)
-#define DEFF_HTTP_PAGE_TYPE_GZIP_ICO  (0x07)
-#define DEFF_HTTP_PAGE_TYPE_CMND      (0x08)
-#define DEFF_HTTP_PAGE_TYPE_STRG_FILE (0x09)
-
-typedef struct {
-  char*        page;   
-  int          size;
-} t_page_data;
-
-typedef struct {
-  const char*  url;
-  int          type;
-  void*        data;
-} t_http_page_url;
-
-
+/* Types */
 typedef char *(t_fun_get_json_data)(void);
 
-static const char *TAG="http_server";
+typedef esp_err_t (*t_http_get_page_handler)(httpd_req_t *, const t_http_page_url *);
 
-/* @brief the HTTP server handle */
-static httpd_handle_t httpd_handle = NULL;
+typedef struct
+{
+  const char *name;
+  const char *value;
+} t_http_response_header;
 
-/* function pointers to URI handlers that can be user made */
-esp_err_t (*custom_get_httpd_uri_handler)(httpd_req_t *r) = NULL;
-esp_err_t (*custom_post_httpd_uri_handler)(httpd_req_t *r) = NULL;
+typedef struct
+{
+  t_http_get_page_handler handler;
+  const char *status;
+  const char *content_type;
+  t_http_response_header headers[2];
+} t_http_response_template;
 
-/* strings holding the URLs of the wifi manager */
-char* http_redirect_url = NULL ;
+/* External function declarations */
+extern void app_reboot(void);
+
+/* Private function declarations */
+static uint32_t http_session_owner(void);
+static void http_session_clear(void);
+static void http_session_refresh(uint32_t ip);
+static esp_err_t http_get_client_ip(httpd_req_t *req, uint32_t *ip);
+static int http_hex_digit(char c);
+static bool http_decode_command(const char *uri, char *out, size_t capacity);
+static bool http_host_matches(const char *host, const char *ip);
+static bool http_page_is_public(const t_http_page_url *pg);
+static esp_err_t http_get_command(httpd_req_t *req);
+static void http_reboot_task(void *arg);
+static esp_err_t httpd_resp_send_message(httpd_req_t *req, const char *p, size_t len);
+static esp_err_t httpd_resp_send_503(httpd_req_t *req);
+static esp_err_t httpd_resp_send_lang(httpd_req_t *req);
+static esp_err_t http_server_fw_download(httpd_req_t *req);
+static esp_err_t http_get_json(httpd_req_t *req, const t_http_page_url *pg);
+static esp_err_t http_get_modes(httpd_req_t *req, const t_http_page_url *pg);
+static esp_err_t http_get_gzip_lang(httpd_req_t *req, const t_http_page_url *pg);
+static esp_err_t http_server_delete_handler(httpd_req_t *req);
+static esp_err_t http_post_reject(httpd_req_t *req, bool unavailable);
+static esp_err_t http_server_post_handler(httpd_req_t *req);
+static esp_err_t http_server_get_handler(httpd_req_t *req);
+static void http_app_stop_task(void *arg);
+static esp_err_t http_app_register_uri_routes(void);
+static esp_err_t http_get_gzip_page(httpd_req_t *req, const t_http_page_url *pg);
+static const t_http_response_template *http_get_response_template(int type);
+static esp_err_t httpd_resp_send_template(httpd_req_t *req, int type,
+                                          const char *body, size_t len, const char *location);
+
+/* Constants and lookup tables */
+static const char TAG[] = "http_server";
+
 const char http_root_url[] = CONFIG_WEBAPP_LOCATION;
-const char http_main_url[] = CONFIG_WEBAPP_LOCATION "main.html";
-const char http_info_url[] = CONFIG_WEBAPP_LOCATION "info.html";
-const char http_settings_url[] = CONFIG_WEBAPP_LOCATION "settings.html";
-const char http_upgrade_url[] = CONFIG_WEBAPP_LOCATION "upgrade.html";
-const char http_logic1_url[] = CONFIG_WEBAPP_LOCATION "logic_1.html";
-const char http_logic2_url[] = CONFIG_WEBAPP_LOCATION "logic_2.html";
-const char http_logic3_url[] = CONFIG_WEBAPP_LOCATION "logic_3.html";
-const char http_logic4_url[] = CONFIG_WEBAPP_LOCATION "logic_4.html";
-
-const char http_css_url[] = CONFIG_WEBAPP_LOCATION "style.css";
-const char http_relayjs_url[] = CONFIG_WEBAPP_LOCATION "js/relay.js";
-const char http_settingsjs_url[] = CONFIG_WEBAPP_LOCATION "js/settings.js";
-const char http_sitejs_url[] = CONFIG_WEBAPP_LOCATION "js/site.js";
-const char http_upgradejs_url[] = CONFIG_WEBAPP_LOCATION "js/upgrade.js";
-const char http_logic_1js_url[] = CONFIG_WEBAPP_LOCATION "js/logic_1.js";
-const char http_logic_2js_url[] = CONFIG_WEBAPP_LOCATION "js/logic_2.js";
-const char http_logic_3js_url[] = CONFIG_WEBAPP_LOCATION "js/logic_3.js";
-const char http_logic_4js_url[] = CONFIG_WEBAPP_LOCATION "js/logic_4.js";
-const char http_faviconico_url[] = CONFIG_WEBAPP_LOCATION "images/favicon.ico";
-const char http_scanapjson_url[] = CONFIG_WEBAPP_LOCATION "scan_ap.json";
-const char http_relaystatejson_url[] = CONFIG_WEBAPP_LOCATION "relay_state.json";
-const char http_settingsjson_url[] = CONFIG_WEBAPP_LOCATION "settings.json";
-const char http_settmenujson_url[] = CONFIG_WEBAPP_LOCATION "sett_menu.json";
-const char http_settauthjson_url[] = CONFIG_WEBAPP_LOCATION "sett_auth.json";
-const char http_settapjson_url[] = CONFIG_WEBAPP_LOCATION "sett_ap.json";
-const char http_settnwjson_url[] = CONFIG_WEBAPP_LOCATION "sett_nw.json";
-const char http_settprotojson_url[] = CONFIG_WEBAPP_LOCATION "sett_proto.json";
-const char http_settmqttjson_url[] = CONFIG_WEBAPP_LOCATION "sett_mqtt.json";
-const char http_settmdbjson_url[] =  CONFIG_WEBAPP_LOCATION "sett_mdb.json";
-const char http_settntpjson_url[] =  CONFIG_WEBAPP_LOCATION "sett_ntp.json";
-const char http_settlogicjson_url[] =  CONFIG_WEBAPP_LOCATION "sett_logic.json";
-const char http_settsysjson_url[] = CONFIG_WEBAPP_LOCATION "sett_sys.json";
-const char http_settastrojson_url[] = CONFIG_WEBAPP_LOCATION "sett_astro.json";
-const char http_setttdrjson_url[] = CONFIG_WEBAPP_LOCATION "sett_tdr.json";
-const char http_setttcrjson_url[] = CONFIG_WEBAPP_LOCATION "sett_tcr.json";
-const char http_settiwdtjson_url[] = CONFIG_WEBAPP_LOCATION "sett_iwdt.json";
-const char http_astrotmjson_url[] = CONFIG_WEBAPP_LOCATION "astro_tm_data.json";
-const char http_defaultlang_url[] = CONFIG_WEBAPP_LOCATION "lang/default.lang";
-const char http_logic1conf_url[] = CONFIG_WEBAPP_LOCATION "schedule.conf";
 const char http_run_cmd_url[] = CONFIG_WEBAPP_LOCATION "run?cmd=";
 
-//static char* http_ota_url = CONFIG_WEBAPP_LOCATION "run?cmd=ota";
+/* command endpoint path (without the query part) - used for the URI registration */
+const char http_run_path_url[] = CONFIG_WEBAPP_LOCATION "run";
 
-/* all the pages */
-// const char page_css[] = "style.css";
-// const char page_main[] = "main.html";
-// const char page_settings[] = "settings.html";
-// const char page_info[] = "info.html";
-// const char page_upgrade[] = "upgrade.html";
-// const char page_pswd[] = "passwrd.html";
-// const char page_measurements_js[] = "js/measurements.js";
-// const char page_http_site_js[] = "js/site.js";
-// const char page_http_upgrade_js[] = "js/upgrade.js";
-// const char page_http_settings_js[] = "js/settings.js";
-// const char page_http_measurements_json[] = "measurements.json";
-// const char page_http_settings_json[] = "settings.json";
-// const char page_http_defaultlang_url[] = "lang/default.lang";
-// const char page_http_run_cmd_url[] = "run?cmd=";
-// const char page_http_ota_url[] = "run?cmd=ota";
+/* Captive portal detection URIs (Android, iOS/macOS, Windows, Firefox).
+ * Served by the common GET handler: a foreign Host header triggers a redirect
+ * to the device portal (see http_server_get_handler) */
+static const char *const http_captive_probe_urls[] = {
+    "/generate_204",        /* Android */
+    "/gen_204",             /* Android (fallback) */
+    "/hotspot-detect.html", /* iOS/macOS */
+    "/connecttest.txt",     /* Windows */
+    "/ncsi.txt",            /* Windows 8+ */
+    "/redirect",            /* Windows */
+    "/canonical.html",      /* Firefox */
+};
 
-/* const httpd related values stored in ROM */
-const static char http_200_hdr[] = "200 OK";
-const static char http_302_hdr[] = "302 Found";
-// const static char http_400_hdr[] = "400 Bad Request";
-// const static char http_404_hdr[] = "404 Not Found";
-// const static char http_500_hdr[] = "500 Internal Server Error";
-const static char http_503_hdr[] = "503 Service Unavailable";
-const static char http_location_hdr[] = "Location";
-const static char http_content_type_html[] = "text/html";
-const static char http_content_type_js[] = "text/javascript";
-const static char http_content_type_css[] = "text/css";
-const static char http_content_type_json[] = "application/json";
-const static char http_content_type_text[] = "text/plain";
-const static char http_content_type_image_xicon[] = "image/x-icon";
-const static char http_cache_control_hdr[] = "Cache-Control";
-const static char http_content_encodin_hdr[] ="Content-Encoding";
-const static char http_content_encodin_gzip[] = "gzip";
-const static char http_cache_control_no_cache[] = "no-store, no-cache, must-revalidate, max-age=0";
-const static char http_cache_control_cache[] = "public, max-age=31536000";
-const static char http_pragma_hdr[] = "Pragma";
-const static char http_pragma_no_cache[] = "no-cache";
-const static char http_pragma_ok[] = "OK";
-const static char http_pragma_error[] = "Error";
-const static char http_load_succes[] = "File uploaded successfully - reboot in 5s!";
+/* Response bodies (not rendering configuration) */
+static const char http_pragma_ok[] = "OK";
+static const char http_pragma_error[] = "Error";
+static const char http_upload_success[] = "File uploaded successfully - reboot in 5s!";
+static const char http_upload_reboot_required[] = "File uploaded successfully - manual reboot required!";
 
-
-#define _PAGE_DATA(_pg)       page_data_##_pg
-#define INIT_PAGE_DATA(_pg)   t_page_data _PAGE_DATA(_pg) = {.page = (void*) _pg,.size = sizeof(_pg)}
-#define DEFF_PAGE_URL(_url, _type, _data) {.url=(_url),.type=(_type),.data=(void*)(_data)}
-
-INIT_PAGE_DATA(loginhtml);
-INIT_PAGE_DATA(mainhtml);
-INIT_PAGE_DATA(settingshtml);
-INIT_PAGE_DATA(infohtml);
-INIT_PAGE_DATA(upgradehtml);
-INIT_PAGE_DATA(logic_1html);
-INIT_PAGE_DATA(logic_2html);
-INIT_PAGE_DATA(logic_3html);
-INIT_PAGE_DATA(logic_4html);
-INIT_PAGE_DATA(stylecss);
-INIT_PAGE_DATA(relayjs);
-INIT_PAGE_DATA(settingsjs);
-INIT_PAGE_DATA(sitejs);
-INIT_PAGE_DATA(logic_1js);
-INIT_PAGE_DATA(logic_2js);
-INIT_PAGE_DATA(logic_3js);
-INIT_PAGE_DATA(logic_4js);
-INIT_PAGE_DATA(upgradejs);
-INIT_PAGE_DATA(faviconico);
-INIT_PAGE_DATA(sett_menujson);
-
-// t_page_data page_data_loginhtml = {.page = (void*) loginhtml,       .size = sizeof(loginhtml)};
-// t_page_data page_data_loginhtml = {.page = (void*) mainhtml,        .size = sizeof(mainhtml)};
 const t_http_page_url http_def_page_urls[] = {
-  DEFF_PAGE_URL(http_root_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(loginhtml)),
-  DEFF_PAGE_URL(http_main_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(mainhtml)),
-  DEFF_PAGE_URL(http_settings_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(settingshtml)),
-  DEFF_PAGE_URL(http_info_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(infohtml)),
-  DEFF_PAGE_URL(http_upgrade_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(upgradehtml)),
-  DEFF_PAGE_URL(http_logic1_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(logic_1html)),
-  DEFF_PAGE_URL(http_logic2_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(logic_2html)),
-  DEFF_PAGE_URL(http_logic3_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(logic_3html)),
-  DEFF_PAGE_URL(http_logic4_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(logic_4html)),
-  DEFF_PAGE_URL(http_css_url, DEFF_HTTP_PAGE_TYPE_GZIP_CSS, &_PAGE_DATA(stylecss)),
-  DEFF_PAGE_URL(http_sitejs_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(sitejs)),
-  DEFF_PAGE_URL(http_settingsjs_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(settingsjs)),
-  DEFF_PAGE_URL(http_relayjs_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(relayjs)),
-  DEFF_PAGE_URL(http_upgradejs_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(upgradejs)),
-  DEFF_PAGE_URL(http_logic_1js_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(logic_1js)),
-  DEFF_PAGE_URL(http_logic_2js_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(logic_2js)),
-  DEFF_PAGE_URL(http_logic_3js_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(logic_3js)),
-  DEFF_PAGE_URL(http_logic_4js_url, DEFF_HTTP_PAGE_TYPE_GZIP_JS, &_PAGE_DATA(logic_4js)),
-  DEFF_PAGE_URL(http_settmenujson_url, DEFF_HTTP_PAGE_TYPE_GZIP_JSON, &_PAGE_DATA(sett_menujson)),
-  DEFF_PAGE_URL(http_faviconico_url, DEFF_HTTP_PAGE_TYPE_GZIP_ICO, &_PAGE_DATA(faviconico)),
-  DEFF_PAGE_URL(http_scanapjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_scan_ap),
-  DEFF_PAGE_URL(http_relaystatejson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_relay_logic_json_data),
-  DEFF_PAGE_URL(http_settauthjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_auth_json_data),
-  DEFF_PAGE_URL(http_settapjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_ap_json_data),
-  DEFF_PAGE_URL(http_settnwjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_nw_json_data),
-  DEFF_PAGE_URL(http_settprotojson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_proto_json_data),
-  DEFF_PAGE_URL(http_settntpjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_ntp_json_data),
-  DEFF_PAGE_URL(http_settmqttjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_mqtt_json_data),
-  DEFF_PAGE_URL(http_settmdbjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_mdb_json_data),
-  DEFF_PAGE_URL(http_settlogicjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_logic_json_data),
-  DEFF_PAGE_URL(http_settsysjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_sys_json_data),
-  DEFF_PAGE_URL(http_settastrojson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_logic_astro_json_data),
-  DEFF_PAGE_URL(http_setttdrjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_logic_tdr_json_data),
-  DEFF_PAGE_URL(http_setttcrjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_logic_tcr_json_data),
-  DEFF_PAGE_URL(http_settiwdtjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_sett_logic_iwdt_json_data),
-  DEFF_PAGE_URL(http_astrotmjson_url, DEFF_HTTP_PAGE_TYPE_JSON, &get_astro_tm_data),
-  DEFF_PAGE_URL(http_logic1conf_url, DEFF_HTTP_PAGE_TYPE_STRG_FILE, NULL),
-  DEFF_PAGE_URL(http_run_cmd_url, DEFF_HTTP_PAGE_TYPE_CMND, NULL),
-  DEFF_PAGE_URL(http_defaultlang_url, DEFF_HTTP_PAGE_TYPE_GZIP_LANG, NULL)
+    DEFF_PAGE_URL(http_root_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &page_data_loginhtml),
+    DEFF_PAGE_URL_ABOUTHTML,
+    DEFF_PAGE_URL_INDEXHTML,
+    DEFF_PAGE_URL_LOGINHTML,
+    DEFF_PAGE_URL_MODESHTML,
+    DEFF_PAGE_URL_SETTINGSHTML,
+    DEFF_PAGE_URL_UPGRADEHTML,
+    DEFF_PAGE_URL_WHEELHTML,
+    DEFF_PAGE_URL_CONTROLJS,
+    DEFF_PAGE_URL_MODESJS,
+    DEFF_PAGE_URL_SETTINGSJS,
+    DEFF_PAGE_URL_SITEJS,
+    DEFF_PAGE_URL_UPGRADEJS,
+    DEFF_PAGE_URL_WHEELJS,
+    DEFF_PAGE_URL_STYLECSS,
+    DEFF_PAGE_URL_SETT_MENUJSON,
+    DEFF_PAGE_URL(http_modesjson_url, HTTP_RESPONSE_MODES, NULL),
+    DEFF_PAGE_URL(http_statejson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_state_json_data),
+    DEFF_PAGE_URL(http_sett_authjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_auth_json_data),
+    DEFF_PAGE_URL(http_sett_apjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_ap_json_data),
+    DEFF_PAGE_URL(http_sett_nwjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_nw_json_data),
+    DEFF_PAGE_URL(http_sett_sysjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_sys_json_data),
+    DEFF_PAGE_URL(http_defaultlang_url, DEFF_HTTP_PAGE_TYPE_GZIP_LANG, NULL),
+    DEFF_PAGE_URL(http_run_cmd_url, DEFF_HTTP_PAGE_TYPE_CMND, NULL),
 };
 
 const t_http_page_url http_login_page_urls[] = {
-  DEFF_PAGE_URL(http_root_url,        DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &_PAGE_DATA(loginhtml)),
-  DEFF_PAGE_URL(http_css_url,         DEFF_HTTP_PAGE_TYPE_GZIP_CSS,  &_PAGE_DATA(stylecss)),
-  DEFF_PAGE_URL(http_sitejs_url,      DEFF_HTTP_PAGE_TYPE_GZIP_JS,   &_PAGE_DATA(sitejs)),
-  DEFF_PAGE_URL(http_faviconico_url,  DEFF_HTTP_PAGE_TYPE_GZIP_ICO,  &_PAGE_DATA(faviconico)),
-  DEFF_PAGE_URL(http_defaultlang_url, DEFF_HTTP_PAGE_TYPE_GZIP_LANG, (void*) NULL),
+    DEFF_PAGE_URL(http_root_url, DEFF_HTTP_PAGE_TYPE_GZIP_HTML, &page_data_loginhtml),
+    DEFF_PAGE_URL_LOGINHTML,
+    DEFF_PAGE_URL_STYLECSS,
+    DEFF_PAGE_URL_SITEJS,
+    DEFF_PAGE_URL(http_defaultlang_url, DEFF_HTTP_PAGE_TYPE_GZIP_LANG, (void *)NULL),
 };
 
+/* Generate the response descriptors and handler dispatch from the same list. */
+#define HTTP_RENDER_ENTRY(id, number, fn, status_text, mime, h1, v1, h2, v2) \
+  [id] = {.handler = (fn), .status = (status_text), .content_type = (mime), .headers = {{(h1), (v1)}, {(h2), (v2)}}},
 
+static const t_http_response_template http_response_templates[HTTP_RESPONSE_TYPE_COUNT] = {
+    HTTP_PAGE_RENDERING(HTTP_RENDER_ENTRY)};
+
+#undef HTTP_RENDER_ENTRY
+
+/* Module state */
+/* @brief the HTTP server handle */
+static httpd_handle_t httpd_handle = NULL;
+
+/* Redirect URL of the Wi-Fi manager */
+char *http_redirect_url = NULL;
 TimerHandle_t http_server_logout_timer = NULL;
 static uint32_t login_ip_u32 = 0;
+static TickType_t login_last_activity;
+static bool reboot_pending; /* Only accessed by the HTTP server task. */
+static char redirect_buffer[sizeof("http://255.255.255.255") + sizeof(CONFIG_WEBAPP_LOCATION)];
+static enum
+{
+  HTTP_STOPPED,
+  HTTP_STARTING,
+  HTTP_RUNNING,
+  HTTP_STOPPING
+} server_state = HTTP_STOPPED;
 
-extern void app_reboot(void);
+/* Function implementations */
 
-static bool check_login(char* pswd){
-  t_settings* sett = settings_get();
-  return (strcmp(sett->auth.pswd, pswd) == 0);
+/* Session state is shared by the HTTP task and timer service task. */
+static uint32_t http_session_owner(void)
+{
+  uint32_t owner;
+  taskENTER_CRITICAL();
+  if (login_ip_u32 != 0 &&
+      (TickType_t)(xTaskGetTickCount() - login_last_activity) >= pdMS_TO_TICKS(HTTP_SESSION_MS))
+  {
+    login_ip_u32 = 0;
+  }
+  owner = login_ip_u32;
+  taskEXIT_CRITICAL();
+  return owner;
+}
+
+static void http_session_clear(void)
+{
+  taskENTER_CRITICAL();
+  login_ip_u32 = 0;
+  taskEXIT_CRITICAL();
+}
+
+static void http_session_refresh(uint32_t ip)
+{
+  taskENTER_CRITICAL();
+  login_ip_u32 = ip;
+  login_last_activity = xTaskGetTickCount();
+  taskEXIT_CRITICAL();
+  if (http_server_logout_timer != NULL && xTimerReset(http_server_logout_timer, 0) != pdPASS)
+  {
+    /* Expiration is also checked on every access. */
+    ESP_LOGW(TAG, "Could not reset logout timer");
+  }
+}
+
+static esp_err_t http_get_client_ip(httpd_req_t *req, uint32_t *ip)
+{
+  struct sockaddr_in addr = {0};
+  socklen_t len = sizeof(addr);
+  int fd = httpd_req_to_sockfd(req);
+  if (fd < 0 || getpeername(fd, (struct sockaddr *)&addr, &len) != 0 ||
+      len < sizeof(addr) || addr.sin_family != AF_INET || addr.sin_addr.s_addr == 0)
+  {
+    return ESP_FAIL;
+  }
+  *ip = addr.sin_addr.s_addr;
+  return ESP_OK;
+}
+
+static int http_hex_digit(char c)
+{
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+/* Decode only the command payload, rejecting malformed escapes, control
+ * characters, embedded NULs and truncation. */
+static bool http_decode_command(const char *uri, char *out, size_t capacity)
+{
+  const size_t prefix_len = sizeof(http_run_cmd_url) - 1;
+  size_t n = 0;
+  if (capacity == 0 || strncmp(uri, http_run_cmd_url, prefix_len) != 0)
+    return false;
+  uri += prefix_len;
+  while (*uri != '\0')
+  {
+    unsigned char c = (unsigned char)*uri++;
+    if (c == '%')
+    {
+      if (uri[0] == '\0' || uri[1] == '\0')
+        return false;
+      int hi = http_hex_digit(uri[0]);
+      int lo = http_hex_digit(uri[1]);
+      if (hi < 0 || lo < 0)
+        return false;
+      c = (unsigned char)((hi << 4) | lo);
+      uri += 2;
+    }
+    else if (c == '+')
+      c = ' ';
+    if (c < 0x20 || c == 0x7f || n >= capacity - 1)
+      return false;
+    out[n++] = (char)c;
+  }
+  out[n] = '\0';
+  return n != 0;
+}
+
+static bool http_host_matches(const char *host, const char *ip)
+{
+  size_t n;
+  unsigned port = 0;
+  if (host == NULL || ip == NULL || *ip == '\0')
+    return false;
+  n = strlen(ip);
+  if (strncmp(host, ip, n) != 0)
+    return false;
+  host += n;
+  if (*host == '\0')
+    return true;
+  if (*host++ != ':' || *host == '\0')
+    return false;
+  while (*host != '\0')
+  {
+    if (*host < '0' || *host > '9')
+      return false;
+    port = port * 10U + (unsigned)(*host++ - '0');
+    if (port > 65535U)
+      return false;
+  }
+  return port != 0;
 }
 
 void logout_timer_ap_cb(TimerHandle_t xTimer)
 {
-  /* stop the timer */
-  xTimerStop(xTimer, (TickType_t)0);
-  if(login_ip_u32 != 0){
-    ESP_LOGI(TAG, "logout by timer");
-    login_ip_u32 = 0;
-  }
-
+  (void)xTimer;
+  (void)http_session_owner();
 }
 
-esp_err_t http_app_set_handler_hook( httpd_method_t method,  esp_err_t (*handler)(httpd_req_t *r)  ){
-
-    if(method == HTTP_GET){
-        custom_get_httpd_uri_handler = handler;
-        return ESP_OK;
-    }
-    else if(method == HTTP_POST){
-        custom_post_httpd_uri_handler = handler;
-        return ESP_OK;
-    }
-    else{
-        return ESP_ERR_INVALID_ARG;
-    }
-
-}
-
-
-static esp_err_t httpd_resp_send_message(httpd_req_t *req, const char* p, size_t len)
+static esp_err_t httpd_resp_send_message(httpd_req_t *req, const char *p, size_t len)
 {
-  httpd_resp_set_status(req, http_200_hdr);
-  httpd_resp_set_type(req, http_content_type_text);
-  httpd_resp_send(req, p, len);
-  return ESP_OK;
+  return httpd_resp_send_template(req, DEFF_HTTP_PAGE_TYPE_CMND, p, len, NULL);
 }
-
-// static void httpd_resp_send_404(httpd_req_t *req)
-// {
-//   httpd_resp_set_status(req, http_404_hdr);
-//    httpd_resp_send(req, http_pragma_error, sizeof(http_pragma_error));
-// }
-
-// static void httpd_resp_send_500(httpd_req_t *req)
-// {
-//   httpd_resp_set_status(req, http_500_hdr);
-//    httpd_resp_send(req, http_pragma_error, sizeof(http_pragma_error));
-// }
 
 static esp_err_t httpd_resp_send_503(httpd_req_t *req)
 {
-  httpd_resp_set_status(req, http_503_hdr);
-  httpd_resp_send(req, http_pragma_error, sizeof(http_pragma_error));
-  return ESP_OK;
+  return httpd_resp_send_template(req, HTTP_RESPONSE_UNAVAILABLE,
+                                  http_pragma_error, sizeof(http_pragma_error) - 1, NULL);
 }
 
-void get_json_lang(const char* lang[], size_t * sz){
-  t_settings* set = settings_get();
-  if(set->lang == SETTINGS_LANG_EN){
-    ESP_LOGI(TAG, "English language");
-    *lang = enlang;
-    *sz = sizeof(enlang);
-  }
-  else {
-    ESP_LOGI(TAG, "Russian language");
-    *lang = rulang;
-    *sz = sizeof(rulang);
-  }
+/* Both localized resources use the same synchronized language selection. */
+static bool http_get_language(bool *english)
+{
+  t_settings sett;
+  if (!settings_snapshot(&sett))
+    return false;
+
+  /* Preserve the previous fallback to Russian for unknown language values. */
+  *english = (sett.lang == SETTINGS_LANG_EN);
+  return true;
 }
 
+void get_json_lang(const char *lang[], size_t *sz)
+{
+  bool english;
+  if (lang == NULL || sz == NULL)
+    return;
 
-static void httpd_resp_send_redirect(httpd_req_t *req, const char* http_redirect_url){
-  /* Captive Portal functionality */
-  /* 302 Redirect to IP of the access point */
-  ESP_LOGI(TAG, "Redirect to url: %s",http_redirect_url);
-  httpd_resp_set_status(req, http_302_hdr);
-  httpd_resp_set_hdr(req, http_location_hdr, http_redirect_url);
-  httpd_resp_send(req, NULL, 0);
+  *lang = NULL;
+  *sz = 0;
+  if (!http_get_language(&english))
+    return;
+
+  *lang = english ? enlang : rulang;
+  *sz = english ? sizeof(enlang) : sizeof(rulang);
 }
 
-static esp_err_t httpd_resp_send_gzip_html(httpd_req_t *req, const char *p, size_t len) {
-    httpd_resp_set_status(req, http_200_hdr);
-    httpd_resp_set_type(req, http_content_type_html);
-    httpd_resp_set_hdr(req, http_content_encodin_hdr, http_content_encodin_gzip);
-    httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_cache);
-    httpd_resp_send(req, p, len);
-    return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_gzip_js(httpd_req_t *req, const char* p, size_t len){
-  httpd_resp_set_status(req, http_200_hdr);
-  httpd_resp_set_type(req, http_content_type_js);
-  httpd_resp_set_hdr(req, http_content_encodin_hdr, http_content_encodin_gzip);
-  httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_cache);
-  httpd_resp_send(req, p, len);
-  return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_gzip_css(httpd_req_t *req, const char* p, size_t len){
-  httpd_resp_set_status(req, http_200_hdr);
-  httpd_resp_set_type(req, http_content_type_css);
-  httpd_resp_set_hdr(req, http_content_encodin_hdr, http_content_encodin_gzip);
-  httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_cache);
-  httpd_resp_send(req, p, len);
-  return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_json(httpd_req_t *req, const char* p, size_t len){
-  httpd_resp_set_status(req, http_200_hdr);
-  httpd_resp_set_type(req, http_content_type_json);
-  httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_no_cache);
-  httpd_resp_set_hdr(req, http_pragma_hdr, http_pragma_no_cache);
-  httpd_resp_send(req, p, len);
-  return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_gzip_json(httpd_req_t *req, const char* p, size_t len){
-    httpd_resp_set_status(req, http_200_hdr);
-    httpd_resp_set_type(req, http_content_type_json);
-    httpd_resp_set_hdr(req, http_content_encodin_hdr, http_content_encodin_gzip);
-    httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_cache);
-    httpd_resp_send(req, p, len);
-    return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_gzip_ico(httpd_req_t *req, const char* p, size_t len){
-    httpd_resp_set_status(req, http_200_hdr);
-    httpd_resp_set_type(req, http_content_type_image_xicon);
-    httpd_resp_set_hdr(req, http_content_encodin_hdr, http_content_encodin_gzip);
-    httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_cache);
-    httpd_resp_send(req, p, len);
-    return ESP_OK;
-}
-
-static esp_err_t httpd_resp_send_lang(httpd_req_t *req){
-  const char *str_lang_json;
-  size_t json_sz;
-  get_json_lang(&str_lang_json, &json_sz);
-
-  if (str_lang_json) {
-    ESP_LOGI(TAG, "Serving page /default.lang");
-    httpd_resp_send_gzip_json(req, str_lang_json, json_sz);
-  } else {
-    httpd_resp_send_503(req);
-    // httpd_resp_set_status(req, http_503_hdr);
-    // httpd_resp_send(req, NULL, 0);
-    ESP_LOGE(TAG, "http_server_netconn_serve: GET /status.json failed to obtain mutex");
-  }
-  return ESP_OK;
-}
-
-
-static esp_err_t http_server_fw_download(httpd_req_t *req){
-  esp_err_t ret = ESP_FAIL;
-  size_t data_read;
-  int remaining = req->content_len;
-  int binary_file_length = 0;
-  ESP_LOGI(TAG, "File size : %d bytes", remaining);
-
-  char *buf = (char *)malloc(BUFFER_SIZE);
-  if (buf == NULL)
+static const t_http_response_template *http_get_response_template(int type)
+{
+  if ((unsigned int)type >= HTTP_RESPONSE_TYPE_COUNT)
   {
-    ESP_LOGE(TAG, "Could not allocate memory!");
-    httpd_resp_send_500(req);
-    goto Exit;
+    return NULL;
   }
 
-  ota_http_updater_start();
+  return &http_response_templates[type];
+}
 
-
-  ESP_LOGI(TAG, "Receiving file : ...");
-
-  while (remaining > 0)
+static esp_err_t httpd_resp_send_template(httpd_req_t *req, int type,
+                                          const char *body, size_t len, const char *location)
+{
+  const t_http_response_template *response = http_get_response_template(type);
+  esp_err_t err;
+  if (response == NULL || (body == NULL && len != 0))
+    return ESP_FAIL;
+  if ((err = httpd_resp_set_status(req, response->status)) != ESP_OK)
+    return err;
+  if (response->content_type != NULL &&
+      (err = httpd_resp_set_type(req, response->content_type)) != ESP_OK)
+    return err;
+  for (size_t i = 0; i < ARRAY_SIZE(response->headers); i++)
   {
-    ESP_LOGI(TAG, "Remaining size : %d", remaining);
-    if ((data_read = httpd_req_recv(req, buf, MIN(remaining, BUFFER_SIZE))) <= 0)
+    const t_http_response_header *header = &response->headers[i];
+    if (header->name != NULL)
     {
-      if (data_read == HTTPD_SOCK_ERR_TIMEOUT)
-      {
-        /* Retry if timeout occurred */
-        continue;
-      }
-
-      ESP_LOGE(TAG, "File reception failed!");
-      /* Respond with 500 Internal Server Error */
-      httpd_resp_send_500(req);
-      goto Exit;
+      const char *value = header->value != NULL ? header->value : location;
+      if (value == NULL)
+        return ESP_FAIL;
+      if ((err = httpd_resp_set_hdr(req, header->name, value)) != ESP_OK)
+        return err;
     }
-
-    if (ota_http_updater_write(buf, data_read) != ESP_OK)
-    {
-      /* Respond with 500 Internal Server Error */
-      ESP_LOGE(TAG, "File reception failed!");
-      httpd_resp_send_500(req);
-      goto Exit;
-    }
-
-    binary_file_length += data_read;
-    ESP_LOGD(TAG, "Written image length %d", binary_file_length);
-
-    /* Keep track of remaining size of
-     * the file left to be uploaded */
-    remaining -= data_read;
   }
+  return httpd_resp_send(req, body, len);
+}
 
-  ESP_LOGI(TAG, "Total Write binary data length: %d", binary_file_length);
+static esp_err_t httpd_resp_send_lang(httpd_req_t *req)
+{
+  const char *lang = NULL;
+  size_t len = 0;
+  get_json_lang(&lang, &len);
+  if (lang == NULL)
+    return httpd_resp_send_503(req);
+  return httpd_resp_send_template(req, DEFF_HTTP_PAGE_TYPE_GZIP_LANG, lang, len, NULL);
+}
 
-  ota_http_updater_stop();
-  httpd_resp_send_message(req, http_load_succes, sizeof(http_load_succes));
-  vTaskDelay(5000 / portTICK_PERIOD_MS);
-  ESP_LOGI(TAG, "Restart");
+static void http_reboot_task(void *arg)
+{
+  (void)arg;
+  vTaskDelay(pdMS_TO_TICKS(5000));
   app_reboot();
-  ret = ESP_OK;
-
-Exit:
-  if (buf != NULL)
-  {
-    free(buf);
-  }
-  return ret;
+  vTaskDelete(NULL);
 }
 
-static esp_err_t http_server_file_download(httpd_req_t *req, char* file_name){
-  char f_name_path[32];
-  esp_err_t ret = ESP_FAIL;
-  FILE *f = NULL;
-  size_t data_read;
-  int remaining = req->content_len;
-  int binary_file_length = 0;
-  ESP_LOGI(TAG, "File size : %d bytes", remaining);
-
-  char *buf = (char *)malloc(BUFFER_SIZE);
-  if (buf == NULL)
-  {
-    ESP_LOGE(TAG, "Could not allocate memory!");
-    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not allocate memory!");
-    goto Exit;
-  }
-  
-  memset(f_name_path, 0, 32);
-  strncpy(f_name_path, strg_general_path, 32);
-  strcat(f_name_path, file_name);
-
-  ESP_LOGI(TAG,"write file: %s", f_name_path);
-
-  // create/open save to file
-  f = fopen(f_name_path, "w");
-  if (f == NULL)
-  {
-    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not creat file!");
-    goto Exit;
-  }
-
-  ESP_LOGI(TAG, "File created. Receiving file : ...");
-
-  while (remaining > 0)
-  {
-    ESP_LOGI(TAG, "Remaining size : %d", remaining);
-    if ((data_read = httpd_req_recv(req, buf, MIN(remaining, BUFFER_SIZE))) <= 0)
-    {
-      if (data_read == HTTPD_SOCK_ERR_TIMEOUT)
-      {
-        /* Retry if timeout occurred */
-        continue;
-      }
-
-      ESP_LOGE(TAG, "File reception failed!");
-      /* Respond with 500 Internal Server Error */
-      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "File reception failed!");
-      goto Exit;
-    }
-
-    if (fwrite(buf, 1, data_read, f) < data_read){
-      /* Respond with 500 Internal Server Error */
-      ESP_LOGE(TAG, "Error to write file!");
-      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Error to write file!");
-      goto Exit;
-    }
-
-    binary_file_length += data_read;
-    ESP_LOGD(TAG, "Written image length %d", binary_file_length);
-
-    /* Keep track of remaining size of
-     * the file left to be uploaded */
-    remaining -= data_read;
-  }
-
-  ESP_LOGI(TAG, "Total data length: %d", binary_file_length);
-  ret = ESP_OK;
-
-Exit:
-  if(f != NULL){
-    fclose(f);
-  }
-  
-  if (buf != NULL)
-  {
-    free(buf);
-  }
-  return ret;
+/* HTTP owns transport and deadlines; OTA owns image/flash state. */
+static bool http_ota_timed_out(TickType_t started, TickType_t last_progress)
+{
+  TickType_t now = xTaskGetTickCount();
+  return (TickType_t)(now - started) >= pdMS_TO_TICKS(HTTP_OTA_TOTAL_MS) ||
+         (TickType_t)(now - last_progress) >= pdMS_TO_TICKS(HTTP_OTA_IDLE_MS);
 }
 
-#define IS_FILE_EXT(filename, ext) \
-    (strcasecmp(&filename[strlen(filename) - sizeof(ext) + 1], ext) == 0)
 
-static esp_err_t http_server_file_get(httpd_req_t *req, char* file_name){
-  esp_err_t ret = ESP_FAIL;
-  char f_name_path[32];
+static esp_err_t http_server_fw_download(httpd_req_t *req)
+{
+  size_t remaining = req->content_len;
+  esp_err_t err;
   char *buf = NULL;
-  FILE *f = NULL;
-  size_t data_read;
-  int remaining;
-  int send_file_len = 0;
+  bool started_session = false;
+  TickType_t started = xTaskGetTickCount();
+  TickType_t last_progress = started;
 
-  // open file for reading
-  memset(f_name_path, 0, 32);
-  strncpy(f_name_path, strg_general_path, 32);
-  strcat(f_name_path, file_name);
-
-  f = fopen(f_name_path, "r");
-  if (f == NULL)
+  if (reboot_pending)
   {
-    ESP_LOGE(TAG, "file %s not found", f_name_path);
-    goto Exit;
+    (void)httpd_resp_send_503(req);
+    return ESP_FAIL;
   }
-  
-  ESP_LOGI(TAG,"read file: %s", f_name_path);
-  // Получаем размер файла
-  struct stat st;
-  fstat(fileno(f), &st);
-  remaining = st.st_size;
-  ESP_LOGI(TAG, "File open, size: %d. Send file : ...", remaining);
-
-  buf = (char *)malloc(BUFFER_SIZE);
+  err = ota_http_updater_start(remaining);
+  if (err != ESP_OK)
+    goto failed;
+  started_session = true;
+  buf = malloc(HTTP_OTA_BUFFER_SIZE);
   if (buf == NULL)
   {
-    ESP_LOGE(TAG, "Could not allocate memory!");
-    goto Exit;
+    err = ESP_ERR_NO_MEM;
+    goto failed;
   }
- 
-  // Устанавливаем заголовки ответа
-  // httpd_resp_set_type(req, "application/octet-stream");
-
-  if (IS_FILE_EXT(file_name, ".pdf"))
+  while (remaining != 0)
   {
-    ESP_LOGI(TAG,"file type pdf");
-    httpd_resp_set_type(req, "application/pdf");
-  }
-  else if (IS_FILE_EXT(file_name, ".html"))
-  {
-    ESP_LOGI(TAG,"file type html");
-    httpd_resp_set_type(req, "text/html");
-  }
-  else if (IS_FILE_EXT(file_name, ".jpeg"))
-  {
-    ESP_LOGI(TAG,"file type jpeg");
-    httpd_resp_set_type(req, "image/jpeg");
-  }
-  else if (IS_FILE_EXT(file_name, ".ico"))
-  {
-     ESP_LOGI(TAG,"file type ico");
-    httpd_resp_set_type(req, "image/x-icon");
-  }
-  else
-  {
-    /* This is a limited set only */
-    /* For any other type always set as plain text */
-    ESP_LOGI(TAG,"other file type");
-    httpd_resp_set_type(req, "text/plain");
-  }
-
-  // httpd_resp_set_hdr(req, "Content-Disposition\", \"attachment; filename=\"%s\"", file_name);
-
-  // httpd_resp_send_chunk(req, "HTTP/1.1 200 OK\r\n", strlen("HTTP/1.1 200 OK\r\n"));
-  // httpd_resp_send_chunk(req, "Transfer-Encoding: chunked\r\n\r\n", strlen("Transfer-Encoding: chunked\r\n\r\n"));
-  while (remaining > 0){
-    ESP_LOGI(TAG, "Remaining size : %d", remaining);
-    data_read = fread(buf, 1, BUFFER_SIZE, f);
-    if (data_read <= 0){
-      ESP_LOGE(TAG, "File read failed!");
-      goto Exit;
-    }
-
-    /* Send the buffer contents as HTTP response chunk */
-    if (httpd_resp_send_chunk(req, buf, data_read) != ESP_OK) {
-      ESP_LOGE(TAG, "File send chunk failed!");
-      goto Exit;
-    }
-
-    send_file_len += data_read;
-    ESP_LOGD(TAG, "Reading file length %d", send_file_len);
-
-    /* Keep track of remaining size of
-     * the file left to be uploaded */
-    remaining -= data_read;
-  }
-
-  ESP_LOGI(TAG, "Total data length: %d", send_file_len);
-  ret = ESP_OK;
-
-Exit:
-  if(f != NULL){
-    fclose(f);
-  }
-  
-  if (buf != NULL)
-  {
-    free(buf);
-  }
-
-  httpd_resp_send_chunk(req, NULL, 0);
-
-  if(ret != ESP_OK){
-    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "File reading Error");
-  }
-
-  return ret;
-}
-
-static esp_err_t http_server_swich_get_req(httpd_req_t *req, const t_http_page_url *pgs_tab, int cnt){
-  esp_err_t ret = ESP_FAIL;
-  size_t i = 0;
-
-  ESP_LOGI(TAG, "Serve page: %s", req->uri);
-
-  do
+    if (http_ota_timed_out(started, last_progress))
     {
-      const t_http_page_url *pg = &pgs_tab[i];
-      if (strcmp(req->uri, pg->url) == 0) {
-        switch (pg->type)
-        {
-        case DEFF_HTTP_PAGE_TYPE_GZIP_HTML:
-          {
-            t_page_data* p = (t_page_data*) pg->data;
-            ret = httpd_resp_send_gzip_html(req, p->page, p->size);
-            break;
-          }
-        case DEFF_HTTP_PAGE_TYPE_GZIP_JS:
-        {
-          t_page_data* p = (t_page_data*) pg->data;
-          ret = httpd_resp_send_gzip_js(req, p->page, p->size);
-          break;
-        }
+      err = ESP_ERR_TIMEOUT;
+      goto failed;
+    }
+    size_t chunk = remaining < HTTP_OTA_BUFFER_SIZE ? remaining : HTTP_OTA_BUFFER_SIZE;
+    int count = httpd_req_recv(req, buf, chunk);
+    if (count == HTTPD_SOCK_ERR_TIMEOUT)
+      continue;
+    if (count <= 0 || (size_t)count > chunk)
+    {
+      err = ESP_FAIL;
+      goto failed;
+    }
+    if (http_ota_timed_out(started, last_progress))
+    {
+      err = ESP_ERR_TIMEOUT;
+      goto failed;
+    }
+    err = ota_http_updater_write(buf, (size_t)count);
+    if (err != ESP_OK)
+    {
+      /* The OTA module releases the session on any owner write error. */
+      started_session = false;
+      goto failed;
+    }
+    remaining -= (size_t)count;
+    /* Total includes flash writes; idle limit measures waiting for input. */
+    last_progress = xTaskGetTickCount();
+  }
+  if (http_ota_timed_out(started, last_progress))
+  {
+    err = ESP_ERR_TIMEOUT;
+    goto failed;
+  }
+  free(buf);
+  buf = NULL;
+  err = ota_http_updater_finish();
+  started_session = false;
+  if (err != ESP_OK)
+    goto failed;
 
-        case DEFF_HTTP_PAGE_TYPE_GZIP_CSS:
-        {
-          t_page_data* p = (t_page_data*) pg->data;
-          ret = httpd_resp_send_gzip_css(req, p->page, p->size);
-          break;
-        }
+  reboot_pending = true;
+  if (xTaskCreate(http_reboot_task, "http_reboot", 2048, NULL,
+                  CONFIG_WIFI_MANAGER_TASK_PRIORITY + 1, NULL) != pdPASS)
+  {
+    /* app_reboot() may stop HTTP synchronously: never invoke it from the
+     * HTTP server task. The image is selected; ask for manual reboot. */
+    ESP_LOGE(TAG, "Cannot schedule reboot; manual restart required");
+    return httpd_resp_send_message(req, http_upload_reboot_required,
+                                   sizeof(http_upload_reboot_required) - 1);
+  }
+  return httpd_resp_send_message(req, http_upload_success, sizeof(http_upload_success) - 1);
 
-        case DEFF_HTTP_PAGE_TYPE_GZIP_JSON:
-        {
-          t_page_data* p = (t_page_data*) pg->data;
-          ret = httpd_resp_send_gzip_json(req, p->page,  p->size);
-          break;
-        }
-
-        case DEFF_HTTP_PAGE_TYPE_GZIP_ICO:
-        {
-          t_page_data* p = (t_page_data*) pg->data;
-          ret = httpd_resp_send_gzip_ico(req, p->page,  p->size);
-          break;
-        }
-
-        case DEFF_HTTP_PAGE_TYPE_JSON:
-        {
-          if (lock_json_buffer((TickType_t)10)){
-            t_fun_get_json_data* get_json = (t_fun_get_json_data*) pg->data;
-            char *str_json = get_json();
-            httpd_resp_send_json(req, str_json, strlen(str_json));
-            unlock_json_buffer();
-          }
-          else {
-            httpd_resp_send_503(req);
-            ESP_LOGE(TAG, "http_server_netconn_serve: GET /status.json failed to obtain mutex");  
-          }
-          ret = ESP_OK;
-          break;
-        }
-
-        case DEFF_HTTP_PAGE_TYPE_GZIP_LANG:{
-          ret = httpd_resp_send_lang(req);
-          break;
-        }
-
-        case DEFF_HTTP_PAGE_TYPE_STRG_FILE:{
-          char file_name[128];
-          strncpy(file_name, &pg->url[1], 128);
-          ret = http_server_file_get(req, file_name);
-          break;
-        }
-
-        default:
-          break;
-        }
-      }
-      else if (strstr(req->uri, http_run_cmd_url) == req->uri) {
-        if(pg->type == DEFF_HTTP_PAGE_TYPE_CMND){
-          char *cmnd;
-          char line[64];
-          url_decode(line, req->uri);
-          cmnd = &line[9];
-          ESP_LOGI(TAG, "Serving command url: %s", cmnd);
-          
-          if (lock_shell((TickType_t)10))
-          {
-            if (shell_req(cmnd, NULL, 0))
-            {
-              httpd_resp_send_message(req, http_pragma_ok, strlen(http_pragma_ok));
-            }
-            else
-            {
-              httpd_resp_send_404(req);
-            }
-            unlock_shell();
-          }
-          else
-          {
-            httpd_resp_send_503(req);
-            ESP_LOGE(TAG, "http_server_netconn_serve: GET /status.json failed to obtain mutex");
-          }
-
-          ret = ESP_OK;
-          break;
-        }
-      }
-
-      i++;
-    } while ((i < cnt) && (ret != ESP_OK));
-
-    return ret;
+failed:
+  if (started_session)
+    (void)ota_http_updater_abort();
+  free(buf);
+  ESP_LOGE(TAG, "OTA failed: %s; no automatic reboot", esp_err_to_name(err));
+  (void)httpd_resp_send_500(req);
+  return ESP_FAIL; /* Never reuse a connection with an unread body. */
 }
 
-static esp_err_t http_server_delete_handler(httpd_req_t *req){
+static esp_err_t http_get_gzip_page(httpd_req_t *req, const t_http_page_url *pg)
+{
+  const t_page_data *data = pg->data;
 
-  ESP_LOGI(TAG, "DELETE %s", req->uri);
-  
-  xTimerStart(http_server_logout_timer, (TickType_t)0);
+  if (data == NULL || data->page == NULL)
+    return httpd_resp_send_503(req);
+  return httpd_resp_send_template(req, pg->type, data->page, data->size, NULL);
+}
 
-    /* DELETE /connect.json */
-//    if(strcmp(req->uri, http_connect_url) == 0){
-////        wifi_manager_disconnect_async();
-//
-//        httpd_resp_set_status(req, http_200_hdr);
-//        httpd_resp_set_type(req, http_content_type_json);
-//        httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_no_cache);
-//        httpd_resp_set_hdr(req, http_pragma_hdr, http_pragma_no_cache);
-//        httpd_resp_send(req, NULL, 0);
-//    }
-//    if(strcmp(req->uri, http_connect_url) == 0){
-//
-//    }
-//    else{
-    httpd_resp_send_404(req);
-//    }
+static esp_err_t http_get_modes(httpd_req_t *req, const t_http_page_url *pg)
+{
+  bool english;
+  size_t len;
+  (void)pg;
 
-    return ESP_OK;
+  if (!http_get_language(&english))
+    return httpd_resp_send_503(req);
+
+  const char *json = ws2812fx_get_modes_json(english, &len);
+  return httpd_resp_send_template(req, HTTP_RESPONSE_MODES, json, len, NULL);
+}
+
+static esp_err_t http_get_json(httpd_req_t *req, const t_http_page_url *pg)
+{
+  esp_err_t err;
+  if (pg->data == NULL || !lock_json_buffer((TickType_t)10))
+    return httpd_resp_send_503(req);
+  t_fun_get_json_data *get_json = (t_fun_get_json_data *)pg->data;
+  char *str_json = get_json();
+  err = str_json != NULL ? httpd_resp_send_template(req, DEFF_HTTP_PAGE_TYPE_JSON,
+                                                    str_json, strlen(str_json), NULL)
+                         : httpd_resp_send_503(req);
+  unlock_json_buffer();
+  return err;
+}
+
+static esp_err_t http_get_gzip_lang(httpd_req_t *req, const t_http_page_url *pg)
+{
+  (void)pg;
+  return httpd_resp_send_lang(req);
+}
+
+static bool http_page_is_public(const t_http_page_url *pg)
+{
+  for (size_t i = 0; i < ARRAY_SIZE(http_login_page_urls); i++)
+  {
+    if (strcmp(pg->url, http_login_page_urls[i].url) == 0)
+      return true;
+  }
+  return false;
+}
+
+static esp_err_t http_get_command(httpd_req_t *req)
+{
+  char command[HTTP_COMMAND_SIZE];
+  if (!http_decode_command(req->uri, command, sizeof(command)))
+    return httpd_resp_send_404(req);
+  if (!lock_shell((TickType_t)10))
+    return httpd_resp_send_503(req);
+  bool ok = shell_req(command, NULL, 0);
+  unlock_shell();
+  return ok ? httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1)
+            : httpd_resp_send_404(req);
+}
+
+static esp_err_t http_server_delete_handler(httpd_req_t *req)
+{
+  uint32_t ip;
+  if (http_get_client_ip(req, &ip) == ESP_OK && http_session_owner() == ip)
+    http_session_refresh(ip);
+  /* Preserve the legacy DELETE response; only the owner may refresh. */
+  return httpd_resp_send_404(req);
+}
+
+static esp_err_t http_post_reject(httpd_req_t *req, bool unavailable)
+{
+  esp_err_t err = unavailable ? httpd_resp_send_503(req) : httpd_resp_send_404(req);
+  /* Do not leave an unread upload on a reusable connection. */
+  return req->content_len != 0 ? ESP_FAIL : err;
 }
 
 static esp_err_t http_server_post_handler(httpd_req_t *req)
 {
-
-  esp_err_t ret = ESP_OK;
-  int sockfd = httpd_req_to_sockfd(req);
-  struct sockaddr_in6 addr;   // esp_http_server uses IPv6 addressing
-  socklen_t addr_size = sizeof(addr);
-  
-  ESP_LOGI(TAG, "POST %s", req->uri);
-  
-  if (getpeername(sockfd, (struct sockaddr *) &addr, &addr_size) < 0) {
-    ESP_LOGE(TAG, "Error getting client IP");
+  uint32_t ip, owner;
+  char command[HTTP_COMMAND_SIZE];
+  if (http_get_client_ip(req, &ip) != ESP_OK)
     return ESP_FAIL;
-  }
-
-  // Convert to IPv6 string
-  // inet_ntop(AF_INET, &addr.sin6_addr.un.u32_addr[3], ipstr, sizeof(ipstr));
-  ESP_LOGI(TAG, "Conected client: socket %d, ip: %d.%d.%d.%d:%d",
-           sockfd,
-           addr.sin6_addr.un.u8_addr[12],
-           addr.sin6_addr.un.u8_addr[13],
-           addr.sin6_addr.un.u8_addr[14],
-           addr.sin6_addr.un.u8_addr[15],
-           addr.sin6_port);
-
-  //    /* POST /connect.json */
-  //    if(strcmp(req->uri, http_connect_url) == 0){
-  //
-  //
-  //        /* buffers for the headers */
-  //        size_t ssid_len = 0, password_len = 0;
-  //        char *ssid = NULL, *password = NULL;
-  //
-  //        /* len of values provided */
-  //        ssid_len = httpd_req_get_hdr_value_len(req, "X-Custom-ssid");
-  //        password_len = httpd_req_get_hdr_value_len(req, "X-Custom-pwd");
-  //
-  //
-  //        if(ssid_len && ssid_len <= 32 && password_len && password_len <= 64){
-  //
-  //            /* get the actual value of the headers */
-  //            ssid = malloc(sizeof(char) * (ssid_len + 1));
-  //            password = malloc(sizeof(char) * (password_len + 1));
-  //            httpd_req_get_hdr_value_str(req, "X-Custom-ssid", ssid, ssid_len+1);
-  //            httpd_req_get_hdr_value_str(req, "X-Custom-pwd", password, password_len+1);
-  //
-  //            wifi_config_t* config;
-  //          config = wifi_manager_get_wifi_sta_config();
-  //            memset(config, 0x00, sizeof(wifi_config_t));
-  //            memcpy(config->sta.ssid, ssid, ssid_len);
-  //            memcpy(config->sta.password, password, password_len);
-  //            ESP_LOGI(TAG, "ssid: %s, password: %s", ssid, password);
-  //            ESP_LOGD(TAG, "http_server_post_handler: wifi_manager_connect_async() call");
-  //            wifi_manager_connect_async();
-  //
-  //            /* free memory */
-  //            free(ssid);
-  //            free(password);
-  //
-  //            httpd_resp_set_status(req, http_200_hdr);
-  //            httpd_resp_set_type(req, http_content_type_json);
-  //            httpd_resp_set_hdr(req, http_cache_control_hdr, http_cache_control_no_cache);
-  //            httpd_resp_set_hdr(req, http_pragma_hdr, http_pragma_no_cache);
-  //            httpd_resp_send(req, NULL, 0);
-  //
-  //        }
-  //        else{
-  //            /* bad request the authentification header is not complete/not the correct format */
-  //            httpd_resp_set_status(req, http_400_hdr);
-  //            httpd_resp_send(req, NULL, 0);
-  //        }
-  if ((strstr(req->uri, http_run_cmd_url) == req->uri))
+  if (!http_decode_command(req->uri, command, sizeof(command)))
+    return http_post_reject(req, false);
+  if (req->content_len != 0 && strcmp(command, "ota") != 0)
+    return http_post_reject(req, false);
+  owner = http_session_owner();
+  if (owner != 0 && owner != ip)
+    return http_post_reject(req, true);
+  /* Legacy password command: a separator followed by the password. */
+  if (strncmp(command, "pswd", 4) == 0 && (command[4] == ' ' || command[4] == '=' || command[4] == ':'))
   {
-    const char *cmnd = &req->uri[9];
-
-    if (login_ip_u32 == addr.sin6_addr.un.u32_addr[3])
+    if (!settings_auth_password_matches(command + 5))
     {
+      if (owner == ip)
+        http_session_clear();
+      return http_post_reject(req, false);
+    }
+    http_session_refresh(ip);
+    return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+  }
+  if (owner != ip)
+    return http_post_reject(req, true);
+  if (strcmp(command, "logout") == 0)
+  {
+    http_session_clear();
+    return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+  }
+  if (strcmp(command, "ota") == 0)
+  {
+    http_session_refresh(ip);
+    return http_server_fw_download(req);
+  }
+  return http_post_reject(req, false);
+}
 
-      xTimerStart(http_server_logout_timer, (TickType_t)0);
-      if (strstr(cmnd, "pswd") == cmnd) {
-        char line[64];
-        url_decode(line, &cmnd[7]);
-        ESP_LOGI(TAG, "Pass: %s", line);
-        if (check_login(line)) {
-          httpd_resp_send_message(req, http_pragma_ok, strlen(http_pragma_ok));
-          ESP_LOGI(TAG, "Success entered");
-        }
-        else
-        {
-          login_ip_u32 = 0;
-          httpd_resp_send_404(req);
-        }
-      }
-      else if (strstr(cmnd, "logout") == cmnd)
+static esp_err_t http_server_get_handler(httpd_req_t *req)
+{
+  const t_http_page_url *pg = req->user_ctx;
+  const t_http_response_template *response;
+  uint32_t ip;
+  char host[HTTP_HOST_SIZE];
+  size_t len = httpd_req_get_hdr_value_len(req, "Host");
+  bool local_host = true;
+  if (http_get_client_ip(req, &ip) != ESP_OK)
+    return ESP_FAIL;
+  if (len != 0)
+  {
+    local_host = false;
+    if (len < sizeof(host) && httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK)
+    {
+      local_host = http_host_matches(host, CONFIG_DEFAULT_AP_IP);
+      if (!local_host && wifi_manager_lock_sta_ip_string((TickType_t)10))
       {
-        login_ip_u32 = 0;
-        httpd_resp_send_message(req, http_pragma_ok, strlen(http_pragma_ok));
-        ESP_LOGI(TAG, "Logout");
-      }
-      else if (strstr(cmnd, "ota") == cmnd)
-      {
-        ret =  http_server_fw_download(req);
-      }
-      else if (strstr(cmnd, "dwnld") == cmnd){
-        char f_name[64];
-        url_decode(f_name, &cmnd[8]);
-        ESP_LOGI(TAG, "Download file name in url: %s", f_name);
-        ret = http_server_file_download(req, f_name);
+        local_host = http_host_matches(host, wifi_manager_get_sta_ip_string());
+        wifi_manager_unlock_sta_ip_string();
       }
     }
-    else if(login_ip_u32 == 0){
-      if (strstr(cmnd, "pswd") == cmnd)
-      {
-        char line[64];
-        url_decode(line, &cmnd[7]);
-        ESP_LOGI(TAG, "Pass: %s", line);
-        if (check_login(line))
-        {
-          login_ip_u32 = addr.sin6_addr.un.u32_addr[3];
-          httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok));
-          ESP_LOGI(TAG, "Success entered");
-        }
-        else
-        {
-          httpd_resp_send_404(req);
-        }
-      }
-      else
-      {
-        /* Respond with 503 Internal Server Error */
-        ESP_LOGE(TAG, "Login page: only \"pswd\" cmnd!");
-        httpd_resp_send_503(req);
-      }
-    }
+  }
+  if (!local_host)
+    return httpd_resp_send_template(req, HTTP_RESPONSE_REDIRECT, NULL, 0, http_redirect_url);
+  bool authorized = http_session_owner() == ip;
+  if (authorized)
+    http_session_refresh(ip);
+  /* Captive portal probes have no resource descriptor. */
+  if (pg == NULL)
+    return httpd_resp_send_404(req);
+  if (!authorized && !http_page_is_public(pg))
+  {
+    if (strstr(req->uri, ".html") != NULL)
+      return httpd_resp_send_template(req, HTTP_RESPONSE_REDIRECT, NULL, 0, http_redirect_url);
+    return httpd_resp_send_404(req);
+  }
+  if (pg->type == DEFF_HTTP_PAGE_TYPE_CMND)
+    return http_get_command(req);
+  response = http_get_response_template(pg->type);
+  if (response == NULL || response->handler == NULL)
+    return httpd_resp_send_404(req);
+  return response->handler(req, pg);
+}
+
+/* URI routes are registered in http_app_register_uri_routes() */
+
+/* Only call synchronous stop from a task other than the HTTP server task.
+ * Wi-Fi manager owns service transitions; legacy asynchronous API remains. */
+static esp_err_t http_app_finish_stop(void)
+{
+  esp_err_t err = httpd_stop(httpd_handle);
+  if (err == ESP_OK)
+  {
+    http_session_clear();
+    http_redirect_url = NULL;
+    httpd_handle = NULL;
   }
   else
   {
-    if (custom_post_httpd_uri_handler == NULL)
-    {
-      httpd_resp_send_404(req);
-    }
-    else
-    {
-
-      /* if there's a hook, run it */
-      ret = (*custom_post_httpd_uri_handler)(req);
-    }
+    ESP_LOGE(TAG, "httpd_stop failed: %d", err);
   }
-
-  return ret;
+  taskENTER_CRITICAL();
+  server_state = err == ESP_OK ? HTTP_STOPPED : HTTP_RUNNING;
+  taskEXIT_CRITICAL();
+  return err;
 }
 
-static esp_err_t http_server_get_handler(httpd_req_t *req){
-
-  char *host = NULL;
-  size_t buf_len;
-  esp_err_t ret = ESP_OK;
-  int sockfd = httpd_req_to_sockfd(req);
-  struct sockaddr_in6 addr;   // esp_http_server uses IPv6 addressing
-  socklen_t addr_size = sizeof(addr);
-  
-
-  ESP_LOGI(TAG, "GET %s", req->uri);
-  
-  if (getpeername(sockfd, (struct sockaddr *) &addr, &addr_size) < 0) {
-    ESP_LOGE(TAG, "Error getting client IP");
-    return ESP_FAIL;
-  }
-
-  // Convert to IPv6 string
-  // inet_ntop(AF_INET, &addr.sin6_addr.un.u32_addr[3], ipstr, sizeof(ipstr));
-  ESP_LOGI(TAG, "Conected client: socket %d, ip: %d.%d.%d.%d:%d",
-           sockfd,
-           addr.sin6_addr.un.u8_addr[12],
-           addr.sin6_addr.un.u8_addr[13],
-           addr.sin6_addr.un.u8_addr[14],
-           addr.sin6_addr.un.u8_addr[15],
-           addr.sin6_port);
-
-  /* Get header value string length and allocate memory for length + 1,
-   * extra byte for null termination */
-  buf_len = httpd_req_get_hdr_value_len(req, "Host") + 1;
-  if (buf_len > 1) {
-    host = malloc(buf_len);
-    if (httpd_req_get_hdr_value_str(req, "Host", host, buf_len) != ESP_OK) {
-      /* if something is wrong we just 0 the whole memory */
-      memset(host, 0x00, buf_len);
-    }
-  }
-
-  /* determine if Host is from the STA IP address */
-  wifi_manager_lock_sta_ip_string(portMAX_DELAY);
-  bool access_from_sta_ip = host != NULL ? strstr(host, wifi_manager_get_sta_ip_string()) : false;
-  wifi_manager_unlock_sta_ip_string();
-
-  if ((host != NULL && !strstr(host, CONFIG_DEFAULT_AP_IP)
-      && !access_from_sta_ip)) {
-    httpd_resp_send_redirect(req, http_redirect_url);
-  }
-  else if(login_ip_u32 == addr.sin6_addr.un.u32_addr[3]){
-    xTimerStart(http_server_logout_timer, (TickType_t)0);
-    if(http_server_swich_get_req(req, http_def_page_urls, sizeof(http_def_page_urls) / sizeof(t_http_page_url)) != ESP_OK){
-      ESP_LOGI(TAG, "Rejected url: %s", req->uri);
-      if (custom_get_httpd_uri_handler == NULL)
-      {
-        httpd_resp_send_404(req);
-      }
-      else
-      {
-        /* if there's a hook, run it */
-        ret = (*custom_get_httpd_uri_handler)(req);
-      }
-    }
-  }
-  else {
-    if(http_server_swich_get_req(req, http_login_page_urls, sizeof(http_login_page_urls) / sizeof(t_http_page_url)) != ESP_OK){
-        if (strstr(req->uri, ".html") != NULL) {
-          httpd_resp_send_redirect(req, http_redirect_url);
-        }
-        else{
-          httpd_resp_send_404(req);
-        }
-    }
-  }
-
-  /* memory clean up */
-  if (host != NULL) {
-    free(host);
-  }
-
-  return ret;
-}
-
-/* URI wild card for any GET request */
-static const httpd_uri_t http_server_get_request = {
-    .uri       = "*",
-    .method    = HTTP_GET,
-    .handler   = http_server_get_handler
-};
-
-static const httpd_uri_t http_server_post_request = {
-    .uri    = "*",
-    .method = HTTP_POST,
-    .handler = http_server_post_handler
-};
-
-static const httpd_uri_t http_server_delete_request = {
-    .uri    = "*",
-    .method = HTTP_DELETE,
-    .handler = http_server_delete_handler
-};
-
-#define check_and_free_memory(_mem_) do{ \
-if (_mem_) { \
-  free(_mem_); \
-  _mem_ = NULL; \
-} \
-} while(0)
-
-static void http_app_stop_task()
+esp_err_t http_app_stop_sync(void)
 {
-  if (httpd_handle != NULL) {
-    /* stop server */
-    httpd_stop(httpd_handle);
-//    /* dealloc URLs */
-    check_and_free_memory(http_redirect_url);
-    httpd_handle = NULL;
+  taskENTER_CRITICAL();
+  if (server_state == HTTP_STOPPED)
+  {
+    taskEXIT_CRITICAL();
+    return ESP_OK;
   }
-  login_ip_u32 = 0;
-  
+  if (server_state != HTTP_RUNNING)
+  {
+    taskEXIT_CRITICAL();
+    return ESP_ERR_INVALID_STATE;
+  }
+  server_state = HTTP_STOPPING;
+  taskEXIT_CRITICAL();
+  return http_app_finish_stop();
+}
+
+static void http_app_stop_task(void *arg)
+{
+  (void)arg;
+  (void)http_app_finish_stop();
   vTaskDelete(NULL);
 }
 
-void http_app_stop() {
-
-  if (httpd_handle != NULL) {
-    xTaskCreate(http_app_stop_task, "http_app_stop_task", 1024, NULL, CONFIG_WIFI_MANAGER_TASK_PRIORITY + 1, NULL);
-//     /* stop server */
-//     httpd_stop(httpd_handle);
-// //    /* dealloc URLs */
-//     check_and_free_memory(http_redirect_url);
-//     httpd_handle = NULL;
-  }
-  // // login_flg = false;
-  // login_ip_u32 = 0;
-}
-
-// /**
-//  * @brief helper to generate URLs of the wifi manager
-//  */
-// static char* http_app_generate_url(const char* page){
-
-//     char* ret;
-
-//     int root_len = strlen(CONFIG_WEBAPP_LOCATION);
-//     const size_t url_sz = sizeof(char) * ( (root_len+1) + ( strlen(page) + 1) );
-
-//     ret = malloc(url_sz);
-//     memset(ret, 0x00, url_sz);
-//     strcpy(ret, CONFIG_WEBAPP_LOCATION);
-//     ret = strcat(ret, page);
-
-//     return ret;
-// }
-
-
-void http_app_start(bool lru_purge_enable, char* root_ip)
+void http_app_stop(void)
 {
-
-  esp_err_t err;
-
-  // login_flg = false;
-  login_ip_u32 = 0;
-
-  if(httpd_handle == NULL){
-
-      httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-
-      // Start the httpd server
-      ESP_LOGI(TAG, "Starting server on ip: %s", root_ip);
-      ESP_LOGI(TAG, "Starting server on port: '%d'", config.server_port);
-
-      /* this is an important option that isn't set up by default.
-       * We could register all URLs one by one, but this would not work while the fake DNS is active */
-      config.uri_match_fn = httpd_uri_match_wildcard;
-      config.lru_purge_enable = lru_purge_enable;
-
-      /* generate the URLs */
-      if(http_redirect_url == NULL){
-          int root_len = strlen(CONFIG_WEBAPP_LOCATION);
-
-          /* redirect url */
-          size_t redirect_sz = 22 + root_len + 1; /* strlen(http://255.255.255.255) + strlen("/") + 1 for \0 */
-          http_redirect_url = malloc(sizeof(char) * redirect_sz);
-          *http_redirect_url = '\0';
-
-          if(root_len == 1){
-              // snprintf(http_redirect_url, redirect_sz, "http://%s", CONFIG_DEFAULT_AP_IP);
-              snprintf(http_redirect_url, redirect_sz, "http://%s", root_ip);
-          }
-          else{
-              // snprintf(http_redirect_url, redirect_sz, "http://%s%s", CONFIG_DEFAULT_AP_IP, CONFIG_WEBAPP_LOCATION);
-              snprintf(http_redirect_url, redirect_sz, "http://%s%s", root_ip, CONFIG_WEBAPP_LOCATION);
-          }
-
-      }
-
-       //   create timer for unused logout 
-      http_server_logout_timer = xTimerCreate(NULL, pdMS_TO_TICKS(5*60*1000), pdFALSE, (void *)0, logout_timer_ap_cb);
-
-      err = httpd_start(&httpd_handle, &config);
-
-      if (err == ESP_OK) {
-          ESP_LOGI(TAG, "Registering URI handlers");
-          httpd_register_uri_handler(httpd_handle, &http_server_get_request);
-          httpd_register_uri_handler(httpd_handle, &http_server_post_request);
-          httpd_register_uri_handler(httpd_handle, &http_server_delete_request);
-      }
+  taskENTER_CRITICAL();
+  if (server_state != HTTP_RUNNING)
+  {
+    taskEXIT_CRITICAL();
+    return;
+  }
+  server_state = HTTP_STOPPING;
+  taskEXIT_CRITICAL();
+  if (xTaskCreate(http_app_stop_task, "http_app_stop_task", 2048, NULL,
+                  CONFIG_WIFI_MANAGER_TASK_PRIORITY + 1, NULL) != pdPASS)
+  {
+    taskENTER_CRITICAL();
+    server_state = HTTP_RUNNING;
+    taskEXIT_CRITICAL();
+    ESP_LOGE(TAG, "Cannot create HTTP stop task");
   }
 }
 
+//--------------------------------------------------------------------------------------------------
+// Register all URI routes on the SDK httpd (exact-match routing, no wildcard support):
+// - pages and resources from the main page table (GET)
+// - captive portal detection probes (GET)
+// - command endpoint (POST/DELETE)
+//--------------------------------------------------------------------------------------------------
+static esp_err_t http_app_register_uri_routes(void)
+{
+  esp_err_t err = ESP_OK;
+  size_t i;
+  httpd_uri_t route;
 
+  /* GET: pages from the main table */
+  for (i = 0; i < sizeof(http_def_page_urls) / sizeof(http_def_page_urls[0]); i++)
+  {
+    const t_http_page_url *pg = &http_def_page_urls[i];
+
+    memset(&route, 0, sizeof(route));
+    route.method = HTTP_GET;
+    route.handler = http_server_get_handler;
+    route.user_ctx = (void *)pg;
+    /* the command endpoint is matched by the path prefix inside the handler */
+    route.uri = (pg->type == DEFF_HTTP_PAGE_TYPE_CMND) ? http_run_path_url : pg->url;
+
+    if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    {
+      ESP_LOGE(TAG, "Failed to register GET route '%s': %s", route.uri, esp_err_to_name(err));
+      return err;
+    }
+  }
+
+  /* GET: captive portal detection probes (Android/iOS/macOS/Windows/Firefox) */
+  for (i = 0; i < sizeof(http_captive_probe_urls) / sizeof(http_captive_probe_urls[0]); i++)
+  {
+    memset(&route, 0, sizeof(route));
+    route.uri = http_captive_probe_urls[i];
+    route.method = HTTP_GET;
+    route.handler = http_server_get_handler;
+
+    if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    {
+      ESP_LOGE(TAG, "Failed to register probe route '%s': %s", route.uri, esp_err_to_name(err));
+      return err;
+    }
+  }
+
+  /* POST: login/logout/ota/dwnld command endpoint */
+  memset(&route, 0, sizeof(route));
+  route.uri = http_run_path_url;
+  route.method = HTTP_POST;
+  route.handler = http_server_post_handler;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+  {
+    ESP_LOGE(TAG, "Failed to register POST route '%s': %s", route.uri, esp_err_to_name(err));
+    return err;
+  }
+
+  /* DELETE: command endpoint (refreshes the logout timer) */
+  memset(&route, 0, sizeof(route));
+  route.uri = http_run_path_url;
+  route.method = HTTP_DELETE;
+  route.handler = http_server_delete_handler;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+  {
+    ESP_LOGE(TAG, "Failed to register DELETE route '%s': %s", route.uri, esp_err_to_name(err));
+    return err;
+  }
+
+  return ESP_OK;
+}
+
+esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
+{
+  esp_err_t err;
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  struct in_addr ip;
+  int written;
+  if (root_ip == NULL || inet_pton(AF_INET, root_ip, &ip) != 1)
+  {
+    ESP_LOGE(TAG, "Invalid root IPv4 address");
+    return ESP_ERR_INVALID_ARG;
+  }
+  taskENTER_CRITICAL();
+  if (server_state != HTTP_STOPPED)
+  {
+    taskEXIT_CRITICAL();
+    return ESP_ERR_INVALID_STATE;
+  }
+  server_state = HTTP_STARTING;
+  taskEXIT_CRITICAL();
+  http_session_clear();
+  written = snprintf(redirect_buffer, sizeof(redirect_buffer), "http://%s%s", root_ip,
+                     sizeof(CONFIG_WEBAPP_LOCATION) == 2 ? "" : CONFIG_WEBAPP_LOCATION);
+  if (written < 0 || (size_t)written >= sizeof(redirect_buffer))
+    goto failed;
+  http_redirect_url = redirect_buffer;
+  /* One timer for the module lifetime. Old callbacks check the current
+   * session deadline and cannot invalidate a newly refreshed session. */
+  if (http_server_logout_timer == NULL)
+  {
+    http_server_logout_timer = xTimerCreate(NULL, pdMS_TO_TICKS(HTTP_SESSION_MS),
+                                            pdFALSE, NULL, logout_timer_ap_cb);
+    if (http_server_logout_timer == NULL)
+      goto failed;
+  }
+  config.lru_purge_enable = lru_purge_enable;
+  config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) + 2;
+  err = httpd_start(&httpd_handle, &config);
+  if (err != ESP_OK)
+    goto failed;
+  err = http_app_register_uri_routes();
+  if (err != ESP_OK)
+  {
+    if (httpd_stop(httpd_handle) != ESP_OK)
+    {
+      /* Retain live handle for a subsequent stop retry. */
+      taskENTER_CRITICAL();
+      server_state = HTTP_RUNNING;
+      taskEXIT_CRITICAL();
+      ESP_LOGE(TAG, "Route registration and rollback failed");
+      return err;
+    }
+    goto failed;
+  }
+  taskENTER_CRITICAL();
+  server_state = HTTP_RUNNING;
+  taskEXIT_CRITICAL();
+  return ESP_OK;
+
+failed:
+  ESP_LOGE(TAG, "HTTP server startup failed");
+  httpd_handle = NULL;
+  http_redirect_url = NULL;
+  taskENTER_CRITICAL();
+  server_state = HTTP_STOPPED;
+  taskEXIT_CRITICAL();
+  return ESP_FAIL;
+}
+
+void http_app_start(bool lru_purge_enable, char *root_ip)
+{
+  (void)http_app_start_checked(lru_purge_enable, root_ip);
+}

@@ -82,16 +82,16 @@ void fill_gradient_RGB( CRGB* leds,
     saccum87 gdistance87;
     saccum87 bdistance87;
 
-    rdistance87 = (endcolor.r - startcolor.r) << 7;
-    gdistance87 = (endcolor.g - startcolor.g) << 7;
-    bdistance87 = (endcolor.b - startcolor.b) << 7;
+    rdistance87 = (endcolor.r - startcolor.r) * 128;
+    gdistance87 = (endcolor.g - startcolor.g) * 128;
+    bdistance87 = (endcolor.b - startcolor.b) * 128;
 
     uint16_t pixeldistance = endpos - startpos;
-    int16_t divisor = pixeldistance ? pixeldistance : 1;
+    int32_t divisor = pixeldistance ? pixeldistance : 1;
 
-    saccum87 rdelta87 = rdistance87 / divisor;
-    saccum87 gdelta87 = gdistance87 / divisor;
-    saccum87 bdelta87 = bdistance87 / divisor;
+    int32_t rdelta87 = rdistance87 / divisor;
+    int32_t gdelta87 = gdistance87 / divisor;
+    int32_t bdelta87 = bdistance87 / divisor;
 
     rdelta87 *= 2;
     gdelta87 *= 2;
@@ -100,7 +100,7 @@ void fill_gradient_RGB( CRGB* leds,
     accum88 r88 = startcolor.r << 8;
     accum88 g88 = startcolor.g << 8;
     accum88 b88 = startcolor.b << 8;
-    for( uint16_t i = startpos; i <= endpos; i++) {
+    for( uint32_t i = startpos; i <= endpos; i++) {
         leds[i] = CRGB( r88 >> 8, g88 >> 8, b88 >> 8);
         r88 += rdelta87;
         g88 += gdelta87;
@@ -364,11 +364,6 @@ CHSV* blend( const CHSV* src1, const CHSV* src2, CHSV* dest, uint16_t count, fra
 
 
 
-// Forward declaration of the function "XY" which must be provided by
-// the application for use in two-dimensional filter functions.
-uint16_t XY( uint8_t, uint8_t);// __attribute__ ((weak));
-
-
 // blur1d: one-dimensional blur filter. Spreads light to 2 line neighbors.
 // blur2d: two-dimensional blur filter. Spreads light to 8 XY neighbors.
 //
@@ -398,6 +393,9 @@ void blur1d( CRGB* leds, uint16_t numLeds, fract8 blur_amount)
         carryover = part;
     }
 }
+
+#if defined(WS2812FX_ENABLE_MATRIX_BLUR)
+uint16_t XY(uint8_t x, uint8_t y);
 
 void blur2d( CRGB* leds, uint8_t width, uint8_t height, fract8 blur_amount)
 {
@@ -434,8 +432,7 @@ void blurColumns(CRGB* leds, uint8_t width, uint8_t height, fract8 blur_amount)
         }
     }
 }
-
-
+#endif
 
 // CRGB HeatColor( uint8_t temperature)
 //

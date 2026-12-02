@@ -1,35 +1,17 @@
-<!Doctype html>
-<html>
-
+<!doctype html>
+<html lang="en">
 <head>
-	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, initial-scale=0.8, minimal-ui">
-	<meta name="theme-color" content="#36393E">
-
-	<meta name="description" content="McLighting">
-	<title>McLighting</title>
-
-	<link rel="stylesheet" type="text/css" href="style.css">
-	<script src="js/site.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#FAF8F5">
+    <meta name="description" content="McLighting">
+    <title>McLighting · About</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="js/site.js"></script>
 </head>
-
-<body onload="loadLang()">
-	<div class="container">
-		<div id="menuList"></div>
-		<div id="status"></div>
-	</div>
-	<div class="container">
-		<div class="row">
-			<div class="col-12">
-				<h1 data-translate="About" class="header">About</h1>
-				<p data-translate="disclaimer"></p>
-				<br>
-				<br>
-				<p data-translate="upgrade_txt">For upgrade FW:</p>
-				<a  data-translate="upgrade" href="upgrade.html">Upgrade</a>
-			</div>
-		</div>
-	</div>
+<body data-page="about" onload="loadLang()">
+    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
+    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="about">About</span></p><h1 data-translate="about">About</h1><p class="page-description" data-translate="about_intro">Information about the device software.</p></div><div id="status" role="status" aria-live="polite"></div></div><div class="about-layout"><section class="panel"><p class="eyebrow">Exeland Labs</p><h2>McLighting</h2><p data-translate="disclaimer"></p></section><section class="panel warm-panel"><h2 data-translate="upgrade">Firmware update</h2><p data-translate="upgrade_txt">Update device firmware:</p><a class="button" data-translate="upgrade" href="upgrade.html">Firmware update</a></section></div></main>
+    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
 </body>
-
 </html>

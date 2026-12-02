@@ -1,343 +1,384 @@
 /*
  * McLighting_main.cpp
- *
- *  Created on: Oct 19, 2021
- *      Author: exeland
+ * Created on: Oct 19, 2021
+ * Author: exeland
  */
-
 #include <stdio.h>
-
+#include <stdint.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_system.h"
 #include "esp_spi_flash.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_vfs.h"
-#include "esp_log.h"
-//#include "esp_spiffs.h"
 #include "nvs_flash.h"
-
 #include "../user_components/settings/settings.h"
 #include "../user_components/json_maker/json_maker.h"
 #include "../user_components/wifi_manager/wifi_manager.h"
 #include "../user_components/shell/shell.h"
 #include "../user_components/ota_http_updater/ota_http_updater.h"
-
-#include "driver/gpio.h"
 #include "definitions.h"
-
 #include "led_animator.h"
-
-void gpio_setup() {
-  printf("GPIO setup");
-  gpio_config_t io_conf;
-#if defined(LED_BUILTIN)
-  io_conf.intr_type = GPIO_INTR_DISABLE;
-  io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pin_bit_mask = LED_BUILTIN;
-  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
-  gpio_config(&io_conf);
-  gpio_set_level(GPIO_NUM_2, 0);
-#endif
-  // button pin setup
-#if defined(ENABLE_BUTTON)
-  printf("Enabled Button Mode on PIN: %d\r\n", ENABLE_BUTTON);
-  io_conf.intr_type = GPIO_INTR_DISABLE;
-  io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pin_bit_mask = ENABLE_BUTTON;
-  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io_conf.pull_up_en = GPIO_PULLUP_ENABLE;
-  gpio_config(&io_conf);
+#if defined(GPIO_BUTTON_X)
+#include "../user_components/button/button.h"
 #endif
 
-#if defined(ENABLE_BUTTON_GY33)
-  printf("Enabled GY-33 Button Mode on PIN: %d\r\n", ENABLE_BUTTON_GY33);
-  io_conf.intr_type = GPIO_INTR_DISABLE;
-  io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pin_bit_mask = ENABLE_BUTTON_GY33;
-  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io_conf.pull_up_en = GPIO_PULLUP_ENABLE;
-  gpio_config(&io_conf);
+#define BUTTON_TASK_STACK 1024U
+#define BUTTON_ADJUST_MS 50U
+#define BUTTON_BLINK_MS 60U
+#define FACTORY_RESET_MS 5000U
+#define FACTORY_POLL_MS 100U
+
+#if defined(LEDRGB)
+typedef int RGBColor;
+enum { COLOR_OFF = 0, COLOR_RED = 1, COLOR_GREEN = 2,
+       COLOR_BLUE = 4, COLOR_WHITE = 7 };
+#endif
+#if defined(GPIO_BUTTON_X)
+typedef enum { MENU_INC_COLOR, MENU_INC_BRIGHT, MENU_INC_SPEED, MENU_COUNT } menu_t;
 #endif
 
-#if defined(POWER_SUPPLY)
-  io_conf.intr_type = GPIO_INTR_DISABLE;
-  io_conf.mode = GPIO_MODE_OUTPUT;
-  io_conf.pin_bit_mask = POWER_SUPPLY;
-  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
-  gpio_config(&io_conf);
+static const char TAG[] = "main";
+#if defined(LEDRGB)
+static const gpio_config_t rgbled_io_conf = {
+    .pin_bit_mask = (1ULL << GPIO_LEDRGB_R) | (1ULL << GPIO_LEDRGB_G) | (1ULL << GPIO_LEDRGB_B),
+    .mode = GPIO_MODE_OUTPUT,
+    .pull_up_en = GPIO_PULLUP_DISABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type = GPIO_INTR_DISABLE
+};
+static_assert(GPIO_LEDRGB_R != GPIO_NUM_2 && GPIO_LEDRGB_G != GPIO_NUM_2 && GPIO_LEDRGB_B != GPIO_NUM_2,
+              "GPIO2 is reserved for UART1 WS2812 output");
+#endif
+#if defined(GPIO_BUTTON_X)
+static const gpio_config_t gpio_button_conf = {
+    .pin_bit_mask = (1ULL << GPIO_BUTTON_X),
+    .mode = GPIO_MODE_INPUT,
+    .pull_up_en = GPIO_PULLUP_ENABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type = GPIO_INTR_DISABLE
+};
+static_assert(GPIO_BUTTON_X != GPIO_NUM_2, "GPIO2 is reserved for UART1 WS2812 output");
+static uint8_t button_state[BOARD_BTNS_CNT];
 #endif
 
-}
-
-
-void setup() {
-  static const char *TAG = "setup";
-
-  ESP_LOGI(TAG, "Starting...Main Setup");
-
-  gpio_setup();
-
-  esp_err_t nvs_ret = nvs_flash_init();
-  if (nvs_ret == ESP_ERR_NVS_NO_FREE_PAGES
-      || nvs_ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    ESP_ERROR_CHECK(nvs_flash_erase());
-    nvs_ret = nvs_flash_init();
-  }
-  ESP_ERROR_CHECK(nvs_ret);
-
-
-  settings_init();
-
-  json_maker_init();
-
-  shell_init();
-
-  wifi_manager_start();
-
-
-//  // ***************************************************************************
-//  // Setup: WiFiManager
-//  // ***************************************************************************
-//  // The extra parameters to be configured (can be either global or just in the setup)
-//  // After connecting, parameter.getValue() will get you the configured value
-//  // id/name placeholder/prompt default length
-//
-//#if defined(ENABLE_STATE_SAVE)
-//  //Strip Config
-//  (readConfigFS()) ? printf("WiFiManager config FS read success!"): printf("WiFiManager config FS Read failure!");
-//  delay(250);
-//  (readStateFS()) ? printf("Strip state config FS read Success!") : printf("Strip state config FS read failure!");
-//  char _stripSize[6], _fx_options[5], _rgbOrder[5]; //needed tempararily for WiFiManager Settings
-//  WiFiManagerParameter custom_hostname("hostname", "Hostname", HOSTNAME, 64, " maxlength=64");
-//  #if defined(ENABLE_MQTT)
-//    char _mqtt_port[6]; //needed tempararily for WiFiManager Settings
-//    WiFiManagerParameter custom_mqtt_host("host", "MQTT hostname", mqtt_host, 64, " maxlength=64");
-//    sprintf(_mqtt_port, "%d", mqtt_port);
-//    WiFiManagerParameter custom_mqtt_port("port", "MQTT port", _mqtt_port, 5, " maxlength=5 type=\"number\"");
-//    WiFiManagerParameter custom_mqtt_user("user", "MQTT user", mqtt_user, 32, " maxlength=32");
-//    WiFiManagerParameter custom_mqtt_pass("pass", "MQTT pass", mqtt_pass, 32, " maxlength=32 type=\"password\"");
-//  #endif
-//  sprintf(_stripSize, "%d", Config.stripSize);
-//  WiFiManagerParameter custom_strip_size("strip_size", "Number of LEDs", _stripSize, 4, " maxlength=4 type=\"number\"");
-//  #if !defined(USE_WS2812FX_DMA)
-//    char tmp_led_pin[3];
-//    sprintf(tmp_led_pin, "%d", Config.pin);
-//    WiFiManagerParameter custom_led_pin("led_pin", "LED GPIO", tmp_led_pin, 2, " maxlength=2 type=\"number\"");
-//  #endif
-//  sprintf(_rgbOrder, "%s", Config.RGBOrder);
-//  WiFiManagerParameter custom_rgbOrder("rgbOrder", "RGBOrder", _rgbOrder, 4, " maxlength=4");
-//  sprintf(_fx_options, "%d", segState.options);
-//  WiFiManagerParameter custom_fxoptions("fxoptions", "fxOptions", _fx_options, 3, " maxlength=3");
-//#endif
-//
-//
-//  //Local intialization. Once its business is done, there is no need to keep it around
-//  wifi_station_set_hostname(const_cast<char*>(HOSTNAME));
-//  WiFiManager wifiManager;
-//  //reset settings - for testing
-//  //wifiManager.resetSettings();
-//
-//  //set callback that gets called when connecting to previous WiFi fails, and enters Access Point mode
-//  wifiManager.setAPCallback(configModeCallback);
-//  //set config save notify callback
-//  wifiManager.setSaveConfigCallback(saveConfigCallback);
-//
-//  wifiManager.addParameter(&custom_hostname);
-//  #if defined(ENABLE_MQTT)
-//    //add all your parameters here
-//    wifiManager.addParameter(&custom_mqtt_host);
-//    wifiManager.addParameter(&custom_mqtt_port);
-//    wifiManager.addParameter(&custom_mqtt_user);
-//    wifiManager.addParameter(&custom_mqtt_pass);
-//  #endif
-//  wifiManager.addParameter(&custom_strip_size);
-//  #if !defined(USE_WS2812FX_DMA)
-//     wifiManager.addParameter(&custom_led_pin);
-//  #endif
-//  wifiManager.addParameter(&custom_rgbOrder);
-//  wifiManager.addParameter(&custom_fxoptions);
-//
-//  WiFi.setSleepMode(WIFI_NONE_SLEEP);
-//
-//  // Uncomment if you want to restart ESP8266 if it cannot connect to WiFi.
-//  // Value in brackets is in seconds that WiFiManger waits until restart
-//#if defined(WIFIMGR_PORTAL_TIMEOUT)
-//  wifiManager.setConfigPortalTimeout(WIFIMGR_PORTAL_TIMEOUT);
-//#endif
-//
-//  // Order is: IP, Gateway and Subnet
-//#if defined(WIFIMGR_SET_MANUAL_IP)
-//  wifiManager.setSTAStaticIPConfig(IPAddress(_ip[0], _ip[1], _ip[2], _ip[3]), IPAddress(_gw[0], _gw[1], _gw[2], _gw[3]), IPAddress(_sn[0], _sn[1], _sn[2], _sn[3]));
-//#endif
-//
-//  //fetches ssid and pass and tries to connect
-//  //if it does not connect it starts an access point with the specified name
-//  //here  "AutoConnectAP"
-//  //and goes into a blocking loop awaiting configuration
-//  if (!wifiManager.autoConnect(HOSTNAME)) {
-//    printf("failed to connect and hit timeout");
-//    //reset and try again, or maybe put it to deep sleep
-//    //ESP.reset();  //Will be removed when upgrading to standalone offline McLightingUI version
-//    //delay(1000);  //Will be removed when upgrading to standalone offline McLightingUI version
-//  }
-//
-//  //save the custom parameters to FS/EEPROM
-//  #if defined(ENABLE_STATE_SAVE)
-//    strcpy(HOSTNAME, custom_hostname.getValue());
-//    #if defined(ENABLE_MQTT)
-//      //read updated parameters
-//      strcpy(mqtt_host, custom_mqtt_host.getValue());
-//      mqtt_port = atoi(custom_mqtt_port.getValue());
-//      strcpy(mqtt_user, custom_mqtt_user.getValue());
-//      strcpy(mqtt_pass, custom_mqtt_pass.getValue());
-//    #endif
-//    strcpy(_stripSize, custom_strip_size.getValue());
-//    Config.stripSize = constrain(atoi(custom_strip_size.getValue()), 1, MAXLEDS);
-//    #if !defined(USE_WS2812FX_DMA)
-//      checkPin(atoi(custom_led_pin.getValue()));
-//    #endif
-//    strcpy(_rgbOrder, custom_rgbOrder.getValue());
-//    checkRGBOrder(_rgbOrder);
-//    segState.options = atoi(custom_fxoptions.getValue());
-//    if (updateConfig) {
-//      (writeConfigFS(updateConfig)) ? printf("WiFiManager config FS Save success!"): printf("WiFiManager config FS Save failure!");
-//    }
-//  #endif
-//
-//  //if you get here you have connected to the WiFi
-//  printf("connected...yeey :)");
-//  ticker.detach();
-//  //keep LED on
-//  digitalWrite(LED_BUILTIN, LOW);
-//  //switch LED off
-//  //digitalWrite(LED_BUILTIN, HIGH);
-//
-//#if defined(ENABLE_OTA)
-//  #if ENABLE_OTA == 0
-//  // ***************************************************************************
-//  // Configure Arduino OTA
-//  // ***************************************************************************
-//    printf("Arduino OTA activated.");
-//
-//    // Port defaults to 8266
-//    ArduinoOTA.setPort(8266);
-//
-//    // Hostname defaults to esp8266-[ChipID]
-//    ArduinoOTA.setHostname(HOSTNAME);
-//
-//    // No authentication by default
-//    // ArduinoOTA.setPassword("admin");
-//
-//    // Password can be set with it's md5 value as well
-//    // MD5(admin) = 21232f297a57a5a743894a0e4a801fc3
-//    // ArduinoOTA.setPasswordHash("21232f297a57a5a743894a0e4a801fc3");
-//
-//    ArduinoOTA.onStart([]() {
-//      printf("Arduino OTA: Start updating");
-//    });
-//    ArduinoOTA.onEnd([]() {
-//      printf("Arduino OTA: End");
-//    });
-//    ArduinoOTA.onProgress([](uint16_t progress, uint16_t total) {
-//      DBG_OUTPUT_PORT.printf("Arduino OTA Progress: %u%%\r", (progress / (total / 100)));
-//    });
-//    ArduinoOTA.onError([](ota_error_t error) {
-//      DBG_OUTPUT_PORT.printf("Arduino OTA Error[%u]: ", error);
-//      if (error == OTA_AUTH_ERROR) printf("Arduino OTA: Auth Failed");
-//      else if (error == OTA_BEGIN_ERROR) printf("Arduino OTA: Begin Failed");
-//      else if (error == OTA_CONNECT_ERROR) printf("Arduino OTA: Connect Failed");
-//      else if (error == OTA_RECEIVE_ERROR) printf("Arduino OTA: Receive Failed");
-//      else if (error == OTA_END_ERROR) printf("Arduino OTA: End Failed");
-//    });
-//
-//    ArduinoOTA.begin();
-//    printf("");
-//  #endif
-//  #if ENABLE_OTA == 1
-//    httpUpdater.setup(&server, "/update");
-//  #endif
-//#endif
-//
-//#if defined(ENABLE_MQTT)
-//  initMqtt();
-//#endif
-//
-//#if ENABLE_MQTT == 1
-//  wifiConnectHandler = WiFi.onStationModeGotIP(onWifiConnect);
-//  wifiDisconnectHandler = WiFi.onStationModeDisconnected(onWifiDisconnect);
-//#endif
-//
-//  // ***************************************************************************
-//  // Setup: MDNS responder
-//  // ***************************************************************************
-//  bool mdns_result = MDNS.begin(HOSTNAME);
-//
-//  DBG_OUTPUT_PORT.print("Open http://");
-//  DBG_OUTPUT_PORT.print(WiFi.localIP());
-//  printf("/ to open McLighting.");
-//
-//  DBG_OUTPUT_PORT.print("Use http://");
-//  DBG_OUTPUT_PORT.print(HOSTNAME);
-//  printf(".local/ when you have Bonjour installed.");
-//#if !defined(USE_HTML_MIN_GZ)
-//  DBG_OUTPUT_PORT.print("New users: Open http://");
-//  DBG_OUTPUT_PORT.print(WiFi.localIP());
-//  printf("/upload to upload the webpages first.");
-//#endif
-//  printf("");
-//
-//  // ***************************************************************************
-//  // Setup: WebSocket server
-//  // ***************************************************************************
-//  webSocket.begin();
-//  webSocket.onEvent(webSocketEvent);
-//
-//#include "rest_api.h"
-//
-//  server.begin();
-//
-//  // Start MDNS service
-//  if (mdns_result) {
-//    MDNS.addService("http", "tcp", 80);
-//  }
-//
-//  #if defined(ENABLE_BUTTON_GY33)
-//    tcs.setConfig(MCU_LED_06, MCU_WHITE_ON);
-////    delay(2000);
-////    tcs.setConfig(MCU_LED_OFF, MCU_WHITE_OFF);
-//  #endif
-//  #if defined(ENABLE_REMOTE)
-//    irrecv.enableIRIn();  // Start the receiver
-//  #endif
-//  fx_speed = segState.speed[State.segment];
-//  brightness_trans = State.brightness;
-//  initStrip();
-//  strip->setBrightness(0);
-//  printf("finished Main Setup!");
-}
-
-
-extern "C" void app_main()
+static TickType_t ms_ticks(uint32_t ms)
 {
-    /* Print chip information */
-    esp_chip_info_t chip_info;
-    esp_chip_info(&chip_info);
-    printf("This is ESP8266 chip with %d CPU cores, WiFi, ", chip_info.cores);
-    printf("silicon revision %d, ", chip_info.revision);
-    printf("%dMB %s flash\n", spi_flash_get_chip_size() / (1024 * 1024), (chip_info.features & CHIP_FEATURE_EMB_FLASH) ? "embedded" : "external");
-    CheckOTAUpdate();
-    printf("Starting...Main Setup\n");
-    setup();
+    const TickType_t ticks = pdMS_TO_TICKS(ms);
+    return ticks ? ticks : 1;
+}
 
-    {
-      t_settings* sett = get_settings();
-      led_animator_init(sett->leds.cnt, sett->leds.order);
+// Преобразование HSV -> RGB
+void HSVtoRGB(uint8_t h, uint8_t s, uint8_t v, int &r, int &g, int &b) {
+    uint8_t region, remainder, p, q, t;
+
+    if (s == 0) {
+        // Если насыщенность равна 0, цвет - оттенок серого
+        r = g = b = v;
+        return;
+    }
+
+    region = h / 43;          // Делим оттенок на 6 регионов (43 = 256/6)
+    remainder = (h - (region * 43)) * 6; // Остаток для интерполяции
+
+    p = (v * (255 - s)) / 255;
+    q = (v * (255 - ((s * remainder) / 255))) / 255;
+    t = (v * (255 - ((s * (255 - remainder)) / 255))) / 255;
+
+    switch (region) {
+        case 0:
+            r = v; g = t; b = p;
+            break;
+        case 1:
+            r = q; g = v; b = p;
+            break;
+        case 2:
+            r = p; g = v; b = t;
+            break;
+        case 3:
+            r = p; g = q; b = v;
+            break;
+        case 4:
+            r = t; g = p; b = v;
+            break;
+        default:
+            r = v; g = p; b = q;
+            break;
     }
 }
 
+// Преобразование RGB -> HSV
+void RGBtoHSV(int r, int g, int b, uint8_t &h, uint8_t &s, uint8_t &v) {
+    r = r < 0 ? 0 : (r > 255 ? 255 : r);
+    g = g < 0 ? 0 : (g > 255 ? 255 : g);
+    b = b < 0 ? 0 : (b > 255 ? 255 : b);
+    uint8_t max = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    uint8_t min = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    uint8_t delta = max - min;
+
+    // Вычисляем Value
+    v = max;
+
+    // Вычисляем Saturation
+    if (max == 0) {
+        s = 0;
+        h = 0; // Для черного оттенок не определен
+        return;
+    }
+    s = (delta * 255) / max;
+
+    // Вычисляем Hue
+    if (delta == 0) {
+        h = 0; // Для серого оттенок не определен
+    } else if (max == r) {
+        h = 43 * (g - b) / delta;
+    } else if (max == g) {
+        h = 85 + 43 * (b - r) / delta;
+    } else { // max == b
+        h = 171 + 43 * (r - g) / delta;
+    }
+
+// uint8_t conversion wraps negative hue into the 0..255 range.
+}
 
 
+#if defined(LEDRGB)
+void set_rgb_color(RGBColor color)
+{
+    gpio_set_level(GPIO_LEDRGB_R, (color >> 0) & 1);
+    gpio_set_level(GPIO_LEDRGB_G, (color >> 1) & 1);
+    gpio_set_level(GPIO_LEDRGB_B, (color >> 2) & 1);
+}
+
+/* Blocking helper used only for the bounded startup indication. */
+void rgb_blink(RGBColor color, int period_ms, int blink_count)
+{
+    if (period_ms <= 0 || blink_count <= 0) return;
+    for (int i = 0; i < blink_count; ++i) {
+        set_rgb_color(color);
+        vTaskDelay(ms_ticks((uint32_t)period_ms / 2));
+        set_rgb_color(COLOR_OFF);
+        vTaskDelay(ms_ticks((uint32_t)period_ms / 2));
+    }
+}
+#endif
+
+#if defined(GPIO_BUTTON_X)
+/* Callback is expected in task context (buttons_Scan), not an ISR. */
+void button_send_Message(t_hmi_button state)
+{
+    if (state.parts.num > 0 && state.parts.num <= BOARD_BTNS_CNT) {
+        taskENTER_CRITICAL();
+        button_state[state.parts.num - 1] = state.parts.state;
+        taskEXIT_CRITICAL();
+    }
+}
+
+bool button_pressed(uint8_t btn)
+{
+    return btn == 1 && gpio_get_level(GPIO_BUTTON_X) == 0;
+}
+
+static uint8_t consume_button(void)
+{
+    uint8_t event;
+    taskENTER_CRITICAL();
+    event = button_state[0];
+    button_state[0] = 0;
+    taskEXIT_CRITICAL();
+    return event;
+}
+
+static void button_task(void *arg)
+{
+    (void)arg;
+    menu_t menu = MENU_INC_COLOR;
+    bool adjusting = false;
+    bool wait_release = button_pressed(1); /* Ignore a held reset button. */
+    if (!wait_release) buttons_Init();
+    TickType_t last_adjust = 0;
+    TickType_t scan_tick = xTaskGetTickCount();
+    uint8_t hue = 0, saturation = 0, value = 0;
+#if defined(LEDRGB)
+    RGBColor blink_color = COLOR_OFF;
+    unsigned blink_steps = 0;
+    TickType_t last_blink = 0;
+#endif
+
+    for (;;) {
+        if (wait_release) {
+            if (!button_pressed(1)) {
+                wait_release = false;
+                buttons_Init();
+                (void)consume_button();
+            }
+        } else {
+            buttons_Scan();
+            const uint8_t event = consume_button();
+            const TickType_t now = xTaskGetTickCount();
+            if (adjusting && !button_pressed(1)) {
+                adjusting = false;
+                /* Re-arm only after release; ignore release event from hold. */
+#if defined(LEDRGB)
+                set_rgb_color(COLOR_OFF);
+#endif
+            } else if (adjusting) {
+                if ((TickType_t)(now - last_adjust) >= ms_ticks(BUTTON_ADJUST_MS)) {
+                    last_adjust = now;
+                    if (menu == MENU_INC_COLOR) {
+                        int r, g, b;
+                        ++hue;
+                        HSVtoRGB(hue, saturation, value, r, g, b);
+                        led_animator_setcolor(r, g, b);
+                    } else if (menu == MENU_INC_BRIGHT) {
+                        led_animator_setbrightness((led_animator_getbrightness() + 1) % 256);
+                    } else if (menu == MENU_INC_SPEED) {
+                        led_animator_setspeed((led_animator_getspeed() + 1) % 256);
+                    }
+                }
+            } else if (event == KEY_CLICK) {
+                const int modes = led_animator_mode_count();
+                if (modes > 0) led_animator_setmode((led_animator_getmode() + 1) % modes);
+#if defined(LEDRGB)
+                blink_color = COLOR_GREEN;
+                blink_steps = 3;
+                last_blink = now;
+                set_rgb_color(blink_color);
+#endif
+            } else if (event == KEY_DCLICK) {
+                menu = (menu_t)((menu + 1) % MENU_COUNT);
+#if defined(LEDRGB)
+                blink_color = COLOR_BLUE;
+                blink_steps = 3;
+                last_blink = now;
+                set_rgb_color(blink_color);
+#endif
+            } else if (event == KEY_LONG && button_pressed(1)) {
+                adjusting = true;
+                last_adjust = now - ms_ticks(BUTTON_ADJUST_MS);
+                if (menu == MENU_INC_COLOR) {
+                    int r, g, b;
+                    led_animator_getcolor(&r, &g, &b);
+                    RGBtoHSV(r, g, b, hue, saturation, value);
+                }
+#if defined(LEDRGB)
+                blink_steps = 0;
+                set_rgb_color(COLOR_BLUE);
+#endif
+            }
+#if defined(LEDRGB)
+            if (!adjusting && blink_steps &&
+                (TickType_t)(now - last_blink) >= ms_ticks(BUTTON_BLINK_MS / 2)) {
+                last_blink = now;
+                set_rgb_color((blink_steps & 1U) ? COLOR_OFF : blink_color);
+                --blink_steps;
+            }
+#endif
+        }
+        vTaskDelayUntil(&scan_tick, BTN_DELAY_SCAN);
+    }
+}
+
+static bool factory_reset_requested(void)
+{
+    if (!button_pressed(1)) return false;
+    const TickType_t start = xTaskGetTickCount();
+#if defined(LEDRGB)
+    set_rgb_color(COLOR_RED);
+#endif
+    while (button_pressed(1)) {
+        if ((TickType_t)(xTaskGetTickCount() - start) >= ms_ticks(FACTORY_RESET_MS)) {
+#if defined(LEDRGB)
+            set_rgb_color(COLOR_OFF);
+#endif
+            return true;
+        }
+        vTaskDelay(ms_ticks(FACTORY_POLL_MS));
+    }
+#if defined(LEDRGB)
+    set_rgb_color(COLOR_OFF);
+#endif
+    return false;
+}
+#endif
+
+static bool gpio_setup_checked(void)
+{
+#if defined(LEDRGB)
+    if (gpio_config(&rgbled_io_conf) != ESP_OK) return false;
+    set_rgb_color(COLOR_OFF);
+#endif
+#if defined(GPIO_BUTTON_X)
+    if (gpio_config(&gpio_button_conf) != ESP_OK) return false;
+#endif
+    return true;
+}
+
+/* Keep legacy functions if referenced elsewhere. */
+void gpio_setup(void)
+{
+    if (!gpio_setup_checked()) ESP_LOGE(TAG, "GPIO setup failed");
+}
+
+static bool setup_checked(void)
+{
+    if (!gpio_setup_checked()) {
+        ESP_LOGE(TAG, "GPIO setup failed");
+        return false;
+    }
+    bool reset = false;
+#if defined(GPIO_BUTTON_X)
+    reset = factory_reset_requested();
+#endif
+    const esp_err_t err = nvs_flash_init();
+    if (err != ESP_OK) {
+        /* Do not silently erase the whole partition (other namespaces). */
+        ESP_LOGE(TAG, "NVS init failed: %d; partition recovery required", (int)err);
+        return false;
+    }
+    if (!(reset ? settings_factory_reset() : settings_init())) {
+        ESP_LOGE(TAG, "Settings unavailable after initialization or reset");
+        return false;
+    }
+#if defined(LEDRGB)
+    if (reset) rgb_blink(COLOR_RED, 500, 3);
+#endif
+    if (!led_animator_init_checked()) {
+        ESP_LOGE(TAG, "Animator init failed");
+        return false;
+    }
+    json_maker_init();
+    shell_init();
+#if defined(GPIO_BUTTON_X)
+    if (xTaskCreate(button_task, "button_task", BUTTON_TASK_STACK, NULL,
+                    tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        /* Lighting and network can still work without the physical button. */
+        ESP_LOGE(TAG, "Button task creation failed");
+    }
+#endif
+    wifi_manager_start();
+    return true;
+}
+
+void setup(void)
+{
+    if (!setup_checked()) ESP_LOGE(TAG, "Application startup aborted");
+}
+
+extern "C" void app_reboot(void)
+{
+    /* Preserve network shutdown contract; caller must not be HTTP server task. */
+    wifi_manager_destroy();
+    esp_restart();
+}
+
+extern "C" void app_main(void)
+{
+    esp_chip_info_t chip_info;
+    esp_chip_info(&chip_info);
+    ESP_LOGI(TAG, "ESP8266: %d core(s), revision %d", chip_info.cores, chip_info.revision);
+    ESP_LOGI(TAG, "%u MB %s flash", (unsigned)(spi_flash_get_chip_size() / (1024U * 1024U)),
+             (chip_info.features & CHIP_FEATURE_EMB_FLASH) ? "embedded" : "external");
+    CheckOTAUpdate();
+    setup();
+}

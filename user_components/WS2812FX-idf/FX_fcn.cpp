@@ -27,79 +27,147 @@
 #include "FX.h"
 #include "palettes.h"
 
-#define millis() ((unsigned long) (esp_timer_get_time() / 1000ULL))
-#define yield()  portYIELD();
+static uint32_t millis() {
+  return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
 
-//enable custom per-LED mapping. This can allow for better effects on matrices or special displays
-//#define WLED_CUSTOM_LED_MAPPING
+static bool timeReached(uint32_t now, uint32_t deadline) {
+  return (now - deadline) < 0x80000000U;
+}
 
-#ifdef WLED_CUSTOM_LED_MAPPING
-//this is just an example (30 LEDs). It will first set all even, then all uneven LEDs.
-const uint16_t customMappingTable[] = {
-  0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28,
-  1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29};
+// Expanding in ascending ID order makes table indices and JSON order identical.
+namespace {
+constexpr uint8_t modeIds[] = {
+#define WS2812FX_MODE(id, name, handler, en, ru) id,
+#define WS2812FX_FIRST_MODE WS2812FX_MODE
+#include "ws2812fx_modes.def"
+#undef WS2812FX_FIRST_MODE
+#undef WS2812FX_MODE
+};
+constexpr bool sequentialModes(unsigned i) {
+  return i == sizeof(modeIds) || (modeIds[i] == i && sequentialModes(i + 1));
+}
+static_assert(sizeof(modeIds) == MODE_COUNT && sequentialModes(0), "Nonsequential mode IDs");
+}
 
-//another example. Switches direction every 5 LEDs.
-/*const uint16_t customMappingTable[] = {
-  0, 1, 2, 3, 4, 9, 8, 7, 6, 5, 10, 11, 12, 13, 14,
-  19, 18, 17, 16, 15, 20, 21, 22, 23, 24, 29, 28, 27, 26, 25};*/
+const WS2812FX::mode_ptr WS2812FX::_mode[MODE_COUNT] = {
+#define WS2812FX_MODE(id, name, handler, en, ru) &WS2812FX::handler,
+#define WS2812FX_FIRST_MODE WS2812FX_MODE
+#include "ws2812fx_modes.def"
+#undef WS2812FX_FIRST_MODE
+#undef WS2812FX_MODE
+};
 
-const uint16_t customMappingSize = sizeof(customMappingTable)/sizeof(uint16_t); //30 in example
-#endif
+WS2812FX::WS2812FX()
+    : currentPalette(CRGB::Black), targetPalette(CloudColors_p) {
+  resetSegments();
+}
 
-void WS2812FX::init( uint16_t countPixels, CRGB *leds, bool skipFirst)
-{
-  if ( countPixels == _length && _skipFirstMode == skipFirst) return;
-  RESET_RUNTIME;
-  _length = countPixels;
-  _leds = leds;
-  _skipFirstMode = skipFirst;
-
-  _lengthRaw = _length;
-  if (_skipFirstMode) {
-    _lengthRaw += LED_SKIP_AMOUNT;
+bool WS2812FX::Segment_runtime::allocateData(uint16_t len) {
+  if (len == _dataLen) return true;
+  if (!len) {
+    deallocateData();
+    return true;
   }
-  
-  _segments[0].start = 0;
-  _segments[0].stop = _length;
+  const unsigned otherData = WS2812FX::_usedSegmentData - _dataLen;
+  if (otherData + len > MAX_SEGMENT_DATA) {
+    allocationFailed = true;
+    return false;
+  }
+  void* resized = realloc(data, len);
+  if (!resized) {
+    allocationFailed = true;
+    return false;
+  }
+  data = static_cast<uint8_t*>(resized);
+  memset(data, 0, len);
+  _dataLen = len;
+  WS2812FX::_usedSegmentData = otherData + len;
+  return true;
+}
 
-  setBrightness(_brightness);
+void WS2812FX::Segment_runtime::deallocateData() {
+  if (!data) return;
+  free(data);
+  data = nullptr;
+  WS2812FX::_usedSegmentData -= _dataLen;
+  _dataLen = 0;
+}
+
+void WS2812FX::Segment_runtime::reset() {
+  deallocateData();
+  next_time = step = call = 0;
+  aux0 = aux1 = 0;
+  rng = seed;
+  effectState = 0;
+  scheduled = false;
+  allocationFailed = false;
+}
+
+void WS2812FX::init(uint16_t countPixels, CRGB* leds, bool skipFirst) {
+  if (!leds || !countPixels) {
+    leds = nullptr;
+    countPixels = 0;
+    skipFirst = false;
+  }
+  if (_leds == leds && _lengthRaw == countPixels && _skipFirstMode == skipFirst) return;
+  _leds = leds;
+  _lengthRaw = countPixels;
+  _skipFirstMode = skipFirst;
+  _length = countPixels - (skipFirst ? LED_SKIP_AMOUNT : 0);
+  if (skipFirst) _leds[0] = CRGB::Black;
+
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+    auto& seg = _segments[i];
+    if (i == 0) {
+      seg.start = 0;
+      seg.stop = _length;
+    } else {
+      if (seg.stop > _length) seg.stop = _length;
+      if (seg.start >= seg.stop) seg.start = seg.stop = 0;
+    }
+    _segment_runtimes[i].reset();
+  }
+  setPixelSegment(MAX_NUM_SEGMENTS);
+  _segment_index_palette_last = 255;
+  _loadedGradient = 255;
+  _lastPaletteChange = millis();
+  _hasShown = false;
+  _triggered = false;
+  currentMilliamps = 0;
 }
 
 void WS2812FX::service() {
-  uint32_t nowUp = millis(); // Be aware, millis() rolls over every 49 days
+  if (!_length) return;
+  const uint32_t nowUp = millis();
   now = nowUp + timebase;
-  if (nowUp - _lastShow < MIN_SHOW_DELAY)
-    return;
-  bool doShow = false;
+  if (_hasShown && nowUp - _lastShow < MIN_SHOW_DELAY) return;
 
-  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) {
+  const uint8_t previousSegment = _segment_index;
+  const bool previousMapping = _pixelSegment;
+  bool doShow = _triggered;
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
     _segment_index = i;
-    if (SEGMENT.isActive())
-    {
-      if(nowUp > SEGENV.next_time || _triggered || (doShow && SEGMENT.mode == 0)) //last is temporary
-      {
-        if (SEGMENT.grouping == 0) SEGMENT.grouping = 1; //sanity check
-        doShow = true;
-        uint16_t delay = FRAMETIME;
+    if (!SEGMENT.isActive() || SEGMENT.stop > _length) continue;
+    if (SEGENV.scheduled && !_triggered && !timeReached(nowUp, SEGENV.next_time)) continue;
 
-        if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) { //only run effect function if not frozen
-          _virtualSegmentLength = SEGMENT.virtualLength();
-          handle_palette();
-          delay = (this->*_mode[SEGMENT.mode])();//effect function
-          if (SEGMENT.mode != FX_MODE_HALLOWEEN_EYES) SEGENV.call++;
-        }
-
-        SEGENV.next_time = nowUp + delay;
-      }
+    doShow = true;
+    uint16_t delay = FRAMETIME;
+    if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) {
+      _pixelSegment = true;
+      _virtualSegmentLength = SEGMENT.virtualLength();
+      const uint8_t mode = SEGMENT.mode < MODE_COUNT ? SEGMENT.mode : DEFAULT_MODE;
+      handle_palette();
+      SEGENV.allocationFailed = false;
+      delay = (this->*_mode[mode])();
+      if (!SEGENV.allocationFailed && mode != FX_MODE_HALLOWEEN_EYES) ++SEGENV.call;
     }
+    SEGENV.scheduled = true;
+    SEGENV.next_time = nowUp + MAX(delay, MIN_SHOW_DELAY);
   }
-  _virtualSegmentLength = 0;
-  if (doShow) {
-    yield();
-    show();
-  }
+  setPixelSegment(previousMapping ? previousSegment : MAX_NUM_SEGMENTS);
   _triggered = false;
+  if (doShow) show();
 }
 
 void WS2812FX::setPixelColor(uint16_t n, uint32_t c) {
@@ -109,176 +177,93 @@ void WS2812FX::setPixelColor(uint16_t n, uint32_t c) {
   setPixelColor(n, r, g, b);
 }
 
-#define REV(i) (_length - 1 - (i))
+// A negative result means the logical coordinate has no physical pixel.
+int32_t WS2812FX::realPixelIndex(uint16_t i) {
+  if (!_leds) return -1;
+  if (!_pixelSegment) return i < _length ? i : -1;
+  if (i >= SEGLEN || SEGMENT.stop > _length) return -1;
+  const int32_t offset = static_cast<int32_t>(i) * SEGMENT.groupLength();
+  if (!IS_REVERSE) return SEGMENT.start + offset;
+  const int32_t last = IS_MIRROR ? (SEGMENT.length() - 1) / 2 : SEGMENT.length() - 1;
+  return SEGMENT.start + last - offset;
+}
 
-//used to map from segment index to physical pixel, taking into account grouping, offsets, reverse and mirroring
-uint16_t WS2812FX::realPixelIndex(uint16_t i) {
-  int16_t iGroup = i * SEGMENT.groupLength();
+int32_t WS2812FX::bufferIndex(int32_t i) const {
+  if (i < 0 || i >= _length) return -1;
+  if (reverseMode) i = _length - 1 - i;
+  i += _skipFirstMode ? LED_SKIP_AMOUNT : 0;
+  return i < _lengthRaw ? i : -1;
+}
 
-  /* reverse just an individual segment */
-  int16_t realIndex = iGroup;
-  if (IS_REVERSE) {
+void WS2812FX::setPixelColor(uint16_t i, uint8_t r, uint8_t g, uint8_t b) {
+  const int32_t first = realPixelIndex(i);
+  if (first < 0) return;
+  CRGB color(r, g, b);
+  if (!_pixelSegment) {
+    const int32_t index = bufferIndex(first);
+    if (index >= 0) _leds[index] = color;
+    return;
+  }
+  if (!IS_SEGMENT_ON) color = CRGB::Black;
+  else if (SEGMENT.opacity < 255) color.nscale8(SEGMENT.opacity);
+
+  const unsigned grouping = SEGMENT.grouping ? SEGMENT.grouping : 1;
+  const int32_t stop = IS_MIRROR
+      ? SEGMENT.start + (SEGMENT.length() + 1) / 2
+      : SEGMENT.stop;
+  for (unsigned j = 0; j < grouping; ++j) {
+    const int32_t offset = static_cast<int32_t>(j);
+    const int32_t pixel = first + (IS_REVERSE ? -offset : offset);
+    if (pixel < SEGMENT.start || pixel >= stop) break;
+    const int32_t index = bufferIndex(pixel);
+    if (index >= 0) _leds[index] = color;
     if (IS_MIRROR) {
-      realIndex = (SEGMENT.length() -1) / 2 - iGroup;  //only need to index half the pixels
-    } else {
-      realIndex = SEGMENT.length() - iGroup - 1;
+      const int32_t mirror = bufferIndex(static_cast<int32_t>(SEGMENT.start) + SEGMENT.stop - 1 - pixel);
+      if (mirror >= 0) _leds[mirror] = color;
     }
   }
-
-  realIndex += SEGMENT.start;
-  /* Reverse the whole string */
-  if (reverseMode) realIndex = REV(realIndex);
-
-  return realIndex;
 }
 
-void WS2812FX::setPixelColor(uint16_t i, uint8_t r, uint8_t g, uint8_t b)
-{
-  
-  // create a color
-  CRGB col(r, g, b);
-  
-  uint16_t skip = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
-  if (SEGLEN) {//from segment
-
-    //color_blend(getpixel, col, SEGMENT.opacity); (pseudocode for future blending of segments)
-    if (IS_SEGMENT_ON)
-    {
-      // fixme: there's a specific multiply operator we should use
-      if (SEGMENT.opacity < 255) {  
-        col.r = scale8(col.r, SEGMENT.opacity);
-        col.g = scale8(col.g, SEGMENT.opacity);
-        col.b = scale8(col.b, SEGMENT.opacity);
-      }
-    } else {
-      col = BLACK;
-    }
-
-    /* Set all the pixels in the group, ensuring _skipFirstMode is honored */
-    bool reversed = reverseMode ^ IS_REVERSE;
-    uint16_t realIndex = realPixelIndex(i);
-
-    for (uint16_t j = 0; j < SEGMENT.grouping; j++) {
-      int16_t indexSet = realIndex + (reversed ? -j : j);
-      int16_t indexSetRev = indexSet;
-      if (reverseMode) indexSetRev = REV(indexSet);
-#ifdef WLED_CUSTOM_LED_MAPPING
-      if (indexSet < customMappingSize) indexSet = customMappingTable[indexSet];
-#endif
-      if (indexSetRev >= SEGMENT.start && indexSetRev < SEGMENT.stop) {
-        _leds[indexSet+skip] = col;
-        if (IS_MIRROR) { //set the corresponding mirrored pixel
-          if (reverseMode) {
-            _leds[REV(SEGMENT.start) - indexSet + skip + REV(SEGMENT.stop) + 1] = col;
-          } else {
-            _leds[SEGMENT.stop - indexSet + skip + SEGMENT.start - 1]  = col;
-          }
-        }
-      }
-    }
-  } else { //live data, etc.
-
-    if (reverseMode) i = REV(i);
-
-#ifdef WLED_CUSTOM_LED_MAPPING
-    if (i < customMappingSize) i = customMappingTable[i];
-#endif
-
-    _leds[i + skip] = col;
-
-  }
-
-  if (skip && i == 0) {
-    for (uint16_t j = 0; j < skip; j++) {
-      _leds[j].r = 0; _leds[j].g = 0; _leds[j].b = 0;
-    }
-  }
-
-}
-
-
-//DISCLAIMER
-//The following function attemps to calculate the current LED power usage,
-//and will limit the brightness to stay below a set amperage threshold.
-//It is NOT a measurement and NOT guaranteed to stay within the ablMilliampsMax margin.
-//Stay safe with high amperage and have a reasonable safety margin!
-//I am NOT to be held liable for burned down garages!
-
-//fine tune power estimation constants for your setup                  
-#define MA_FOR_ESP        100 //how much mA does the ESP use (Wemos D1 about 80mA, ESP32 about 120mA)
-                              //you can set it to 0 if the ESP is powered by USB and the LEDs by external
 extern void hal_setBrightness(uint8_t scale);
 extern void hal_show(void);
 
 void WS2812FX::show(void) {
+  if (!_leds || !_lengthRaw) return;
   if (_callback) _callback();
-  
-  //power limit calculation
-  //each LED can draw up 195075 "power units" (approx. 53mA)
-  //one PU is the power it takes to have 1 channel 1 step brighter per brightness step
-  //so A=2,R=255,G=0,B=0 would use 510 PU per LED (1mA is about 3700 PU)
-  bool useWackyWS2815PowerModel = false;
-  uint8_t actualMilliampsPerLed = milliampsPerLed;
 
-  if(milliampsPerLed == 255) {
-    useWackyWS2815PowerModel = true;
-    actualMilliampsPerLed = 12; // from testing an actual strip
+  // Estimate current from full-scale RGB, an idle milliamp per pixel and controller draw.
+  uint8_t brightness = _brightness;
+  currentMilliamps = 0;
+  if (ablMilliampsMax && milliampsPerLed) {
+    const uint32_t idle = WS2812FX_CONTROLLER_MA + static_cast<uint32_t>(_lengthRaw);
+    const uint32_t unitsPerMa = 195075U / (milliampsPerLed == 255 ? 12U : milliampsPerLed);
+    const uint32_t available = ablMilliampsMax > idle ? ablMilliampsMax - idle : 0;
+    uint32_t power = 0;
+    for (uint16_t i = _skipFirstMode ? LED_SKIP_AMOUNT : 0; i < _lengthRaw; ++i) {
+      const CRGB& c = _leds[i];
+      power += milliampsPerLed == 255 ? 3U * MAX(MAX(c.r, c.g), c.b) : c.r + c.g + c.b;
+    }
+    if (power) {
+      const uint64_t allowed = available <= UINT32_MAX / unitsPerMa
+          ? available * unitsPerMa / power
+          : static_cast<uint64_t>(available) * unitsPerMa / power;
+      if (allowed < brightness) brightness = allowed;
+    }
+    // Divide before multiplying when the full-size physical buffer could overflow.
+    const uint32_t estimated = idle + (power / unitsPerMa) * brightness +
+                               ((power % unitsPerMa) * brightness) / unitsPerMa;
+    currentMilliamps = MIN(estimated, UINT16_MAX);
   }
-
-  if (ablMilliampsMax > 149 && actualMilliampsPerLed > 0) //0 mA per LED and too low numbers turn off calculation
-  {
-    uint32_t puPerMilliamp = 195075 / actualMilliampsPerLed;
-    uint32_t powerBudget = (ablMilliampsMax - MA_FOR_ESP) * puPerMilliamp; //100mA for ESP power
-    if (powerBudget > puPerMilliamp * _length) //each LED uses about 1mA in standby, exclude that from power budget
-    {
-      powerBudget -= puPerMilliamp * _length;
-    } else
-    {
-      powerBudget = 0;
-    }
-
-    uint32_t powerSum = 0;
-
-    for (uint16_t i = 0; i < _length; i++) //sum up the usage of each LED
-    {
-      CRGB c = _leds[i];
-
-      if(useWackyWS2815PowerModel)
-      {
-        // ignore white component on WS2815 power calculation
-        powerSum += (MAX(MAX(c.r,c.g),c.b)) * 3;
-      }
-      else 
-      {
-        powerSum += (c.r + c.g + c.b) ;
-      }
-    }
-
-
-    uint32_t powerSum0 = powerSum;
-    powerSum *= _brightness;
-    
-    if (powerSum > powerBudget) //scale brightness down to stay in current limit
-    {
-      float scale = (float)powerBudget / (float)powerSum;
-      uint16_t scaleI = scale * 255;
-      uint8_t scaleB = (scaleI > 255) ? 255 : scaleI;
-      uint8_t newBri = scale8(_brightness, scaleB);
-      hal_setBrightness(newBri);
-      currentMilliamps = (powerSum0 * newBri) / puPerMilliamp;
-    } else
-    {
-      currentMilliamps = powerSum / puPerMilliamp;
-      hal_setBrightness(_brightness);
-    }
-    currentMilliamps += MA_FOR_ESP; //add power of ESP back to estimate
-    currentMilliamps += _length; //add standby power back to estimate
-  } else {
-    currentMilliamps = 0;
-    hal_setBrightness(_brightness);
-  }
+  hal_setBrightness(brightness);
   hal_show();
   _lastShow = millis();
+  _hasShown = true;
+}
+
+void WS2812FX::setRandomSeed(uint16_t seed) {
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+    _segment_runtimes[i].seed = _segment_runtimes[i].rng = seed + i;
+  }
 }
 
 void WS2812FX::trigger() {
@@ -288,7 +273,7 @@ void WS2812FX::trigger() {
 void WS2812FX::setMode(uint8_t segid, uint8_t m) {
   if (segid >= MAX_NUM_SEGMENTS) return;
    
-  if (m >= MODE_COUNT) m = MODE_COUNT - 1;
+  if (m >= MODE_COUNT) m = DEFAULT_MODE;
 
   if (_segments[segid].mode != m) 
   {
@@ -312,44 +297,24 @@ uint8_t WS2812FX::getPaletteCount()
 
 bool WS2812FX::setEffectConfig(uint8_t m, uint8_t s, uint8_t in, uint8_t p) {
 
-  uint8_t mainSeg = getMainSegmentId();
-  Segment& seg = _segments[getMainSegmentId()];
-  uint8_t modePrev = seg.mode, speedPrev = seg.speed, intensityPrev = seg.intensity, palettePrev = seg.palette;
-
-  bool applied = false;
-  
-  // compile defined as true in FX.h
-  if (applyToAllSelected) 
-  {
-    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++)
-    {
-      if (_segments[i].isSelected())
-      {
-        _segments[i].speed = s;
-        _segments[i].intensity = in;
-        _segments[i].palette = p;
-        setMode(i, m);
-        applied = true;
-      }
-    }
-  } 
-  
-  // compiler is claiming this could never be true. Not suer why so leaving the warning
-  if ( (!applyToAllSelected) || (!applied) ) {
+  const uint8_t main = getMainSegmentId();
+  bool hasSelected = false;
+  if (applyToAllSelected) {
+    for (auto& seg : _segments) hasSelected |= seg.isActive() && seg.isSelected();
+  }
+  bool changed = false;
+  m = m < MODE_COUNT ? m : DEFAULT_MODE;
+  for (uint8_t index = 0; index < MAX_NUM_SEGMENTS; ++index) {
+    auto& seg = _segments[index];
+    if (hasSelected ? !(seg.isActive() && seg.isSelected()) : index != main) continue;
+    changed |= seg.mode != m || seg.speed != s || seg.intensity != in || seg.palette != p;
     seg.speed = s;
     seg.intensity = in;
     seg.palette = p;
-    setMode(mainSegment, m);
+    setMode(index, m);
   }
-  
-  // anything changed?
-  if (seg.mode != modePrev || 
-  	  seg.speed != speedPrev || 
-  	  seg.intensity != intensityPrev || 
-  	  seg.palette != palettePrev) 
-  	return true;
-  
-  return false;
+  if (changed) trigger();
+  return changed;
 }
 
 void WS2812FX::setColor(uint8_t slot, uint8_t r, uint8_t g, uint8_t b) {
@@ -364,35 +329,36 @@ void WS2812FX::setColor(uint8_t slot, uint32_t c) {
   if (applyToAllSelected) {
     for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++)
     {
-      if (_segments[i].isSelected()) _segments[i].colors[slot] = c;
+      if (_segments[i].isActive() && _segments[i].isSelected()) {
+        _segments[i].colors[slot] = c & WHITE;
+        applied = true;
+      }
     }
   }
 
-  if (!applyToAllSelected || !applied) {
-    _segments[getMainSegmentId()].colors[slot] = c;
-  }
+  if (!applied) _segments[getMainSegmentId()].colors[slot] = c & WHITE;
+  trigger();
 }
 
 void WS2812FX::setSpeed(uint32_t s) {
-  _segments[getMainSegmentId()].speed = s;
+  setSpeed(getMainSegmentId(), s);
 }
 
 void WS2812FX::setSpeed(uint8_t slot, uint32_t s) {
-  if (slot >= NUM_COLORS) return;
-  _segments[slot].speed = s;
+  if (slot >= MAX_NUM_SEGMENTS || s > UINT8_MAX) return;
+  if (_segments[slot].speed == s) return;
+  _segments[slot].speed = static_cast<uint8_t>(s);
+  trigger();
 }
 
 void WS2812FX::setBrightness(uint8_t b) {
+  b = gammaCorrectBri ? gamma8(b) : b;
   if (_brightness == b) return;
-  _brightness = (gammaCorrectBri) ? gamma8(b) : b;
-  _segment_index = 0;
-  if (b == 0) { //unfreeze all segments on power off
-    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++)
-    {
-      _segments[i].setOption(SEG_OPTION_FREEZE, false);
-    }
+  _brightness = b;
+  if (b == 0) {
+    for (auto& seg : _segments) seg.setOption(SEG_OPTION_FREEZE, false);
   }
-  if (SEGENV.next_time > millis() + 22 && millis() - _lastShow > MIN_SHOW_DELAY) show();//apply brightness change immediately if no refresh soon
+  trigger();
 }
 
 uint8_t WS2812FX::getMode(void) {
@@ -411,19 +377,6 @@ uint8_t WS2812FX::getMaxSegments(void) {
   return MAX_NUM_SEGMENTS;
 }
 
-/*uint8_t WS2812FX::getFirstSelectedSegment(void)
-{
-  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++)
-  {
-    if (_segments[i].isActive() && _segments[i].isSelected()) return i;
-  }
-  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++) //if none selected, get first active
-  {
-    if (_segments[i].isActive()) return i;
-  }
-  return 0;
-}*/
-
 uint8_t WS2812FX::getMainSegmentId(void) {
   if (mainSegment >= MAX_NUM_SEGMENTS) return 0;
   if (_segments[mainSegment].isActive()) return mainSegment;
@@ -440,18 +393,8 @@ uint32_t WS2812FX::getColor(void) {
 
 uint32_t WS2812FX::getPixelColor(uint16_t i)
 {
-  i = realPixelIndex(i);
-  
-  #ifdef WLED_CUSTOM_LED_MAPPING
-  if (i < customMappingSize) i = customMappingTable[i];
-  #endif
-
-  if (_skipFirstMode) i += LED_SKIP_AMOUNT;
-  
-  if (i >= _lengthRaw) return 0;
-
-  return( (_leds[i].r << 24) | (_leds[i].g << 16) | _leds[i].b );
-
+  const int32_t index = bufferIndex(realPixelIndex(i));
+  return index < 0 ? 0 : crgb_to_col(_leds[index]);
 }
 
 WS2812FX::Segment& WS2812FX::getSegment(uint8_t id) {
@@ -459,7 +402,7 @@ WS2812FX::Segment& WS2812FX::getSegment(uint8_t id) {
   return _segments[id];
 }
 
-WS2812FX::Segment_runtime WS2812FX::getSegmentRuntime(void) {
+const WS2812FX::Segment_runtime& WS2812FX::getSegmentRuntime(void) {
   return SEGENV;
 }
 
@@ -481,45 +424,38 @@ void WS2812FX::setSegment(uint8_t n, uint16_t i1, uint16_t i2, uint8_t grouping,
   if (n >= MAX_NUM_SEGMENTS) return;
   Segment& seg = _segments[n];
 
-  //return if neither bounds nor grouping have changed
-  if (seg.start == i1 && seg.stop == i2 && (!grouping || (seg.grouping == grouping && seg.spacing == spacing))) return;
-
-  if (seg.stop) setRange(seg.start, seg.stop -1, 0); //turn old segment range off
-  if (i2 <= i1) //disable segment
-  {
-    seg.stop = 0; 
-    if (n == mainSegment) //if main segment is deleted, set first active as main segment
-    {
-      for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; i++)
-      {
-        if (_segments[i].isActive()) {
-          mainSegment = i;
-          return;
-        }
-      }
-      mainSegment = 0; //should not happen (always at least one active segment)
-    }
+  i2 = MIN(i2, _length);
+  if (i1 >= i2) i1 = i2 = 0;
+  if (!grouping) {
+    grouping = seg.grouping ? seg.grouping : 1;
+    spacing = seg.spacing;
+  }
+  if (seg.start == i1 && seg.stop == i2 && seg.grouping == grouping && seg.spacing == spacing)
     return;
+
+  for (uint32_t i = seg.start; i < seg.stop && i < _length; ++i) {
+    const int32_t index = bufferIndex(i);
+    if (index >= 0) _leds[index] = CRGB::Black;
   }
-  if (i1 < _length) seg.start = i1;
+  seg.start = i1;
   seg.stop = i2;
-  if (i2 > _length) seg.stop = _length;
-  if (grouping) {
-    seg.grouping = grouping;
-    seg.spacing = spacing;
-  }
+  seg.grouping = grouping;
+  seg.spacing = spacing;
   _segment_runtimes[n].reset();
+  if (n == mainSegment && !seg.isActive()) mainSegment = getMainSegmentId();
+  if (_pixelSegment && n == _segment_index) setPixelSegment(n);
+  trigger();
 }
 
 void WS2812FX::resetSegments() {
   mainSegment = 0;
-  memset(_segments, 0, sizeof(_segments));
-  //memset(_segment_runtimes, 0, sizeof(_segment_runtimes));
+  for (auto& seg : _segments) seg = Segment{};
   _segment_index = 0;
   _segments[0].mode = DEFAULT_MODE;
   _segments[0].colors[0] = DEFAULT_COLOR;
   _segments[0].start = 0;
   _segments[0].speed = DEFAULT_SPEED;
+  _segments[0].intensity = 128;
   _segments[0].stop = _length;
   _segments[0].grouping = 1;
   _segments[0].setOption(SEG_OPTION_SELECTED, 1);
@@ -535,29 +471,23 @@ void WS2812FX::resetSegments() {
     _segment_runtimes[i].reset();
   }
   _segment_runtimes[0].reset();
+  setPixelSegment(_pixelSegment ? 0 : MAX_NUM_SEGMENTS);
+  trigger();
 }
 
 //After this function is called, setPixelColor() will use that segment (offsets, grouping, ... will apply)
 void WS2812FX::setPixelSegment(uint8_t n)
 {
-  if (n < MAX_NUM_SEGMENTS) {
-    _segment_index = n;
-    _virtualSegmentLength = SEGMENT.length();
-  } else {
-    _segment_index = 0;
-    _virtualSegmentLength = 0;
-  }
+  _pixelSegment = n < MAX_NUM_SEGMENTS;
+  _segment_index = _pixelSegment ? n : 0;
+  _virtualSegmentLength = _pixelSegment ? SEGMENT.virtualLength() : 0;
 }
 
-void WS2812FX::setRange(uint16_t i, uint16_t i2, uint32_t col)
-{
-  if (i2 >= i)
-  {
-    for (uint16_t x = i; x <= i2; x++) setPixelColor(x, col);
-  } else
-  {
-    for (uint16_t x = i2; x <= i; x++) setPixelColor(x, col);
-  }
+void WS2812FX::setRange(uint16_t i, uint16_t i2, uint32_t col) {
+  const uint16_t limit = _pixelSegment ? SEGLEN : _length;
+  const uint16_t first = MIN(i, i2);
+  const uint16_t last = MAX(i, i2);
+  for (uint32_t x = first; x <= last && x < limit; ++x) setPixelColor(x, col);
 }
 
 void WS2812FX::setShowCallback(show_callback cb)
@@ -567,13 +497,13 @@ void WS2812FX::setShowCallback(show_callback cb)
 
 void WS2812FX::setTransitionMode(bool t)
 {
-  unsigned long waitMax = millis() + 20; //refresh after 20 ms if transition enabled
-  for (uint16_t i = 0; i < MAX_NUM_SEGMENTS; i++)
-  {
-    _segment_index = i;
-    SEGMENT.setOption(SEG_OPTION_TRANSITIONAL, t);
-
-    if (t && SEGMENT.mode == FX_MODE_STATIC && SEGENV.next_time > waitMax) SEGENV.next_time = waitMax;
+  const uint32_t deadline = millis() + 20;
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+    auto& seg = _segments[i];
+    auto& runtime = _segment_runtimes[i];
+    seg.setOption(SEG_OPTION_TRANSITIONAL, t);
+    if (t && seg.mode == FX_MODE_STATIC && runtime.scheduled &&
+        timeReached(runtime.next_time, deadline)) runtime.next_time = deadline;
   }
 }
 
@@ -581,25 +511,22 @@ void WS2812FX::setTransitionMode(bool t)
  * color blend function - returns color code
  */
 uint32_t WS2812FX::color_blend(uint32_t color1, uint32_t color2, uint8_t blend) {
-  if(blend == 0)   return color1;
-  if(blend == 255) return color2;
+  if(blend == 0)   return color1 & WHITE;
+  if(blend == 255) return color2 & WHITE;
 
-  uint32_t w1 = (color1 >> 24) & 0xff;
   uint32_t r1 = (color1 >> 16) & 0xff;
   uint32_t g1 = (color1 >>  8) & 0xff;
   uint32_t b1 =  color1        & 0xff;
 
-  uint32_t w2 = (color2 >> 24) & 0xff;
   uint32_t r2 = (color2 >> 16) & 0xff;
   uint32_t g2 = (color2 >>  8) & 0xff;
   uint32_t b2 =  color2        & 0xff;
 
-  uint32_t w3 = ((w2 * blend) + (w1 * (255 - blend))) >> 8;
   uint32_t r3 = ((r2 * blend) + (r1 * (255 - blend))) >> 8;
   uint32_t g3 = ((g2 * blend) + (g1 * (255 - blend))) >> 8;
   uint32_t b3 = ((b2 * blend) + (b1 * (255 - blend))) >> 8;
 
-  return ((w3 << 24) | (r3 << 16) | (g3 << 8) | (b3));
+  return ((r3 << 16) | (g3 << 8) | (b3));
 }
 
 /*
@@ -626,26 +553,22 @@ void WS2812FX::fade_out(uint8_t rate) {
   rate = (255-rate) >> 1;
   float mappedRate = float(rate) +1.1;
 
-  uint32_t color = SEGCOLOR(1); // target color
-  int w2 = (color >> 24) & 0xff;
-  int r2 = (color >> 16) & 0xff;
-  int g2 = (color >>  8) & 0xff;
-  int b2 =  color        & 0xff;
+  const uint32_t target = SEGCOLOR(1);
+  int r2 = (target >> 16) & 0xff;
+  int g2 = (target >>  8) & 0xff;
+  int b2 =  target        & 0xff;
 
   for(uint16_t i = 0; i < SEGLEN; i++) {
-    color = getPixelColor(i);
-    int w1 = (color >> 24) & 0xff;
+    const uint32_t color = getPixelColor(i);
     int r1 = (color >> 16) & 0xff;
     int g1 = (color >>  8) & 0xff;
     int b1 =  color        & 0xff;
 
-    int wdelta = (w2 - w1) / mappedRate;
     int rdelta = (r2 - r1) / mappedRate;
     int gdelta = (g2 - g1) / mappedRate;
     int bdelta = (b2 - b1) / mappedRate;
 
     // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
-    wdelta += (w2 == w1) ? 0 : (w2 > w1) ? 1 : -1;
     rdelta += (r2 == r1) ? 0 : (r2 > r1) ? 1 : -1;
     gdelta += (g2 == g1) ? 0 : (g2 > g1) ? 1 : -1;
     bdelta += (b2 == b1) ? 0 : (b2 > b1) ? 1 : -1;
@@ -740,12 +663,49 @@ CRGB WS2812FX::col_to_crgb(uint32_t color)
 }
 
 
-void WS2812FX::load_gradient_palette(uint8_t index)
-{
-  uint8_t i = index > (GRADIENT_PALETTE_COUNT - 1) ? index : (GRADIENT_PALETTE_COUNT - 1);
-  uint8_t tcp[72]; //support gradient palettes with up to 18 entries
-  memcpy(tcp, &(gGradientPalettes[i]), 72);
-  targetPalette.loadDynamicGradientPalette(tcp);
+static uint32_t readGradientStop(const uint8_t* bytes) {
+#if defined(__XTENSA__)
+  // Volatile keeps GCC from narrowing the aligned flash read to a byte load.
+  typedef uint32_t FlashWord __attribute__((may_alias));
+  return *reinterpret_cast<const volatile FlashWord*>(bytes);
+#else
+  return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+         (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+#endif
+}
+
+void WS2812FX::load_gradient_palette(uint8_t index) {
+  const auto& gradient = gGradientPalettes[MIN(index, GRADIENT_PALETTE_COUNT - 1)];
+  const uint8_t* data = gradient.bytes;
+  const size_t count = gradient.size / 4;
+  uint32_t previous = readGradientStop(data);
+  if ((previous & 255) != 0) {
+    targetPalette = PartyColors_p;
+    return;
+  }
+
+  int lastSlot = -1;
+  for (size_t i = 1; i < count; ++i) {
+    const uint32_t stop = readGradientStop(data + 4 * i);
+    const unsigned startIndex = previous & 255;
+    const unsigned endIndex = stop & 255;
+    if (endIndex < startIndex || (endIndex == 255) != (i + 1 == count)) {
+      targetPalette = PartyColors_p;
+      return;
+    }
+    int startSlot = startIndex / 16;
+    int endSlot = endIndex / 16;
+    // Preserve FastLED's narrow-band interpolation for palettes with few stops.
+    if (count < 16 && startSlot <= lastSlot && lastSlot < 15) {
+      startSlot = lastSlot + 1;
+      endSlot = MAX(startSlot, endSlot);
+    }
+    const CRGB startColor(previous >> 8, previous >> 16, previous >> 24);
+    const CRGB endColor(stop >> 8, stop >> 16, stop >> 24);
+    fill_gradient_RGB(targetPalette.entries, startSlot, startColor, endSlot, endColor);
+    lastSlot = endSlot;
+    previous = stop;
+  }
 }
 
 
@@ -776,6 +736,8 @@ void WS2812FX::handle_palette(void)
   }
   if (SEGMENT.mode >= FX_MODE_METEOR && paletteIndex == 0) paletteIndex = 4;
   
+  paletteIndex = MIN(paletteIndex, getPaletteCount() - 1);
+  if (paletteIndex < 13) _loadedGradient = 255;
   switch (paletteIndex)
   {
     case 0: //default palette. Exceptions for specific effects above
@@ -831,7 +793,11 @@ void WS2812FX::handle_palette(void)
     case 12: //Rainbow stripe colors
       targetPalette = RainbowStripeColors_p; break;
     default: //progmem palettes
-      load_gradient_palette(paletteIndex -13);
+      if (paletteIndex != _loadedGradient) {
+        load_gradient_palette(paletteIndex - 13);
+        _loadedGradient = paletteIndex;
+      }
+      break;
   }
   
   if (singleSegmentMode && paletteFade) //only blend if just one segment uses FastLED mode
@@ -857,7 +823,7 @@ uint32_t WS2812FX::color_from_palette(uint16_t i, bool mapping, bool wrap, uint8
 {
   if (SEGMENT.palette == 0 && mcol < 3) return SEGCOLOR(mcol); //WS2812FX default
   uint8_t paletteIndex = i;
-  if (mapping) paletteIndex = (i*255)/(SEGLEN -1);
+  if (mapping) paletteIndex = SEGLEN > 1 ? (static_cast<uint32_t>(i) * 255) / (SEGLEN - 1) : 0;
   if (!wrap) paletteIndex = scale8(paletteIndex, 240); //cut off blend at palette "end"
   CRGB fastled_col;
   fastled_col = ColorFromPalette( currentPalette, paletteIndex, pbri, (paletteBlend == 3)? NOBLEND:LINEARBLEND);
@@ -908,7 +874,7 @@ uint8_t WS2812FX::gamma8(uint8_t b)
 
 uint32_t WS2812FX::gamma32(uint32_t color)
 {
-  if (!gammaCorrectCol) return color;
+  if (!gammaCorrectCol) return color & WHITE;
   uint8_t r = (color >> 16);
   uint8_t g = (color >>  8);
   uint8_t b =  color;

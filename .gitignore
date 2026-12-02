@@ -1,0 +1,11 @@
+/.reliability-*/
+/.scratch/
+/.reliability-*.log
+/.reliability-*.json
+/.reliability-*.html
+/build/
+/build-esp8266/
+/sdkconfig.old
+/user_components/http_app/data/web/
+__pycache__/
+*.py[cod]

@@ -1,30 +1,19 @@
-<!Doctype html>
-<html>
-
+<!doctype html>
+<html lang="en">
 <head>
-	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, initial-scale=0.8, minimal-ui">
-	<meta name="theme-color" content="#36393E">
-
-	<meta name="description" content="McLighting">
-	<title>McLighting</title>
-
-	<link rel="stylesheet" type="text/css" href="style.css">
-	<script src="js/site.js"></script>
-	<script src="js/settings.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#FAF8F5">
+    <meta name="description" content="McLighting">
+    <title>McLighting · Settings</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="js/site.js"></script>
+    <script src="js/settings.js"></script>
 </head>
-
-<body onload="loadLang()">
-	<div class="container" id="menuList"></div>
-	<div class="container">
-		<div class="row">
-			<div class="col-12">
-				<h1 class="header" data-translate="settings">Settings</h1>
-			</div>
-		</div>
-		<div id="settingsList"></div>
-		<div id="sett_btns"></div>
-	</div>
+<body data-page="settings" onload="loadLang()">
+    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
+    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="settings">Settings</span></p><h1 data-translate="settings">Settings</h1><p class="page-description" data-translate="settings_intro">Configure network access and LED parameters.</p></div><div id="status" role="status" aria-live="polite"></div></div><div id="settingsList"></div>
+    <section class="panel settings-actions"><h2 data-translate="settings_actions">Configuration actions</h2><div id="sett_btns"></div><div id="settings_notice" role="status"></div></section></main>
+    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
 </body>
-
 </html>

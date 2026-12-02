@@ -1,61 +1,62 @@
-var cmnd_ready = true;
-var last_cmnd = null;
-
-var dev_state = {
-    color : [0, 0, 0],
-    speed: 0,
-    brghtns: 0,
-    mode: 0
-};
-
-function mess_cb(res){
-    if(last_cmnd != null){
-        let cmnd = last_cmnd
-        cmnd_ready = false;
-        last_cmnd = null;
-        getFile(cmnd, mess_cb);
-    }
-    else{
-        cmnd_ready = true;
-    }
+'use strict';
+let devColor = [0, 0, 0], devSpeed = 0, devBrghtns = 0, devmode = 0;
+const pendingCommands = new Map();
+let sending = false, polling = false, sendTimer = null, lastSent = 0, revision = 0;
+let controlError = false, modeLimit = 113;
+const byteValue = value => Number.isInteger(value) && value >= 0 && value <= 255;
+function validateState(state) {
+    if (!state || !Array.isArray(state.color) || state.color.length !== 3 || !state.color.every(byteValue) ||
+        !byteValue(state.speed) || !byteValue(state.brghtns) || !Number.isInteger(state.mode) || state.mode < 0 || state.mode >= modeLimit)
+        throw new Error(lang('invalid_response'));
+    return state;
 }
-
-function cmnd_send(mess){
-    if(cmnd_ready){
-        cmnd_ready = false;
-        getFile(mess, mess_cb);
-    }
-    else{
-        last_cmnd = mess;
-    }
+function scheduleCommands() {
+    if (sending || polling || sendTimer !== null || !pendingCommands.size) return;
+    sendTimer = setTimeout(() => { sendTimer = null; drainCommands(); }, Math.max(0, 80 - (Date.now() - lastSent)));
 }
-
-function setColR(r){dev_state.color[0] = r; set_dev_state("color", dev_state.color)}
-function setColG(g){dev_state.color[1] = g; set_dev_state("color", dev_state.color)}
-function setColB(b){dev_state.color[2] = b; set_dev_state("color", dev_state.color)}
-
-function set_dev_state(name, value){
-    if(name in dev_state){
-        dev_state[name] = value;
-        console.log("Set " + name + " :" + dev_state[name]);
-        if (name == "color"){
-            cmnd_send("run?cmd=setcolor " +  dev_state.color[0] + " " + dev_state.color[1] + " " + dev_state.color[2]);
-        }
-        else{
-            cmnd_send("run?cmd=set" + name + " " + dev_state[name]);
-        }
-    }
+async function drainCommands() {
+    if (sending || polling || !pendingCommands.size) return;
+    const [key, command] = pendingCommands.entries().next().value;
+    pendingCommands.delete(key); sending = true; lastSent = Date.now();
+    try {
+        await apiCommand(command);
+        if (!controlError) showMessage('connected');
+    } catch (_) {
+        // Delivery can be ambiguous. Never retry a failed request automatically.
+        controlError = true;
+        showMessage('disconnected', lang('control_failed'));
+    } finally { sending = false; scheduleCommands(); }
 }
-
-function refreshValues(callback){
-    getFile("state.json", function (res) {
-        let json_parse = JSON.parse(res);
-        dev_state["color"] = json_parse["color"];
-        dev_state["speed"] = json_parse["speed"];
-        dev_state["brghtns"] = json_parse["brghtns"];
-        dev_state["mode"] = json_parse["mode"];
-        if (callback != undefined){
-            callback(res);
-        }
-	});
+function queueCommand(key, command) {
+    revision++;
+    pendingCommands.set(key, command);
+    scheduleCommands();
+}
+function setColor(color) {
+    if (!Array.isArray(color) || color.length !== 3 || !color.every(byteValue)) return;
+    devColor = color.slice(); queueCommand('color', 'setcolor ' + color.join(' '));
+}
+function setChannel(index, value) { const color = devColor.slice(); color[index] = Number(value); setColor(color); }
+function setSpeed(value) { const n = Number(value); if (byteValue(n)) { devSpeed = n; queueCommand('speed', 'setspeed ' + n); } }
+function setBrightness(value) { const n = Number(value); if (byteValue(n)) { devBrghtns = n; queueCommand('brightness', 'setbrghtns ' + n); } }
+function set_mode(value) { if (Number.isInteger(value) && value >= 0 && value < modeLimit) { devmode = value; queueCommand('mode', 'setmode ' + value); } }
+async function refreshValues(callback) {
+    if (sending || polling || pendingCommands.size) return;
+    polling = true;
+    const startRevision = revision;
+    try {
+        const state = validateState(await apiGetJson('state.json'));
+        if (revision !== startRevision) return;
+        devColor = state.color.slice(); devSpeed = state.speed; devBrghtns = state.brghtns; devmode = state.mode;
+        if (callback) callback();
+        // A successful read reconciles optimistic local state. Keep an earlier
+        // delivery warning visible rather than silently reporting command success.
+        if (!controlError) showMessage('connected');
+    } finally { polling = false; scheduleCommands(); }
+}
+function startStatePolling(callback) {
+    setInterval(() => {
+        if (document.hidden) return;
+        refreshValues(callback).catch(() => showMessage('disconnected', lang('request_failed')));
+    }, 3000);
 }

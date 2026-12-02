@@ -1,79 +1,44 @@
-
-var modes = [];
-
-const sliders_name= [
-    "red",
-    "green",
-    "blue",
-    "speed",
-    "brightness"
-]
-
-function draw_modes() {
-    let html = "<div class=\"row\">";
-    for (let i in modes) {
-        let name =  modes[i];
-        let col = ""
-        // console.log("mode " + i + ":", name);
-        if (i == dev_state["mode"]){
-            col = "green"
-        }
-        html += "<div class=\"row\"><div class=\"col-12\">";
-        html += html_simple_btn(name, col, "btn_click_mode(" + i + ")");
-        html += "</div></div>";
+'use strict';
+let modes = [];
+const sliders = [
+    ['red', value => setChannel(0, value)], ['green', value => setChannel(1, value)],
+    ['blue', value => setChannel(2, value)], ['speed', setSpeed], ['brightness', setBrightness]
+];
+const modeButtons = [];
+const dragging = new Set();
+function updateControls() {
+    const values = [...devColor, devSpeed, devBrghtns];
+    sliders.forEach(([key], i) => { const input = _('rng_' + key); if (input && !dragging.has(input)) { input.value = values[i]; _('val_' + key).value = input.value; } });
+    modeButtons.forEach((button, i) => {
+        button.classList.toggle('green', i === devmode);
+        button.setAttribute('aria-pressed', String(i === devmode));
+    });
+}
+function drawControls() {
+    const root = _('sliders'); root.replaceChildren();
+    for (const [key, setter] of sliders) {
+        const row = element('div', undefined, 'slider-row'), label = element('label', lang(key)), input = element('input');
+        input.type = 'range'; input.id = 'rng_' + key; input.min = '0'; input.max = '255';
+        label.htmlFor = input.id;
+        input.addEventListener('pointerdown', () => dragging.add(input));
+        for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) input.addEventListener(event, () => dragging.delete(input));
+        const output = element('output', '0', 'slider-value');
+        output.id = 'val_' + key; output.setAttribute('for', input.id);
+        input.addEventListener('input', () => { output.value = input.value; setter(input.value); });
+        row.append(label, output, input); root.appendChild(row);
     }
-    html += "</div>";
-    _("modes").innerHTML = html;   
+    const list = _('modes'); list.removeAttribute('data-translate'); list.replaceChildren();
+    _('effect_count').textContent = modes.length; modeButtons.length = 0;
+    modes.forEach((name, i) => {
+        const button = element('button', name);
+        button.addEventListener('click', () => { set_mode(i); updateControls(); });
+        list.appendChild(button); modeButtons.push(button);
+    });
+    updateControls();
 }
-
-function draw_sliders() {
-    let html = "<div class=\"centered row\">";
-    
-    for (let i in sliders_name) {
-        html += "<div>";
-        html += "<label for=\"rng_" + sliders_name[i] + "\">"+ lang(sliders_name[i]) + "</label><br />";
-        html += "<p class=\"range-field\"><input type=\"range\" id=\"rng_" + sliders_name[i] + "\" oninput=\"set_slider_"+ sliders_name[i] + "(this.value)\" min=\"0\" max=\"255\" /></p>";
-        html += "</div>"
-    }
-    
-    html += "</div>";
-    _("sliders").innerHTML = html;
-}
-
-function set_slider_red(val){setColR(val);}
-function set_slider_green(val){setColG(val);}
-function set_slider_blue(val){setColB(val);}
-function set_slider_speed(val){set_dev_state("speed", val);}
-function set_slider_brightness(val){set_dev_state("brghtns", val)}
-
-function btn_click_mode(mode){
-    set_dev_state("mode", mode)
-    draw_modes()
-}
-
-function send_off(){
-    console.log("send off");
-}
-
-function send_tv(){
-    console.log("send tv");
-}
-
-function load() {
-	getFile("modes.json", function (res) {
-        modes = JSON.parse(res)["names"];
-        refreshValues(function(){
-            console.log(modes);
-            showMessage("connected");
-            draw_sliders();
-            _("rng_red").value = dev_state.color[0];
-            _("rng_green").value = dev_state.color[1];
-            _("rng_blue").value = dev_state.color[2];
-            _("rng_speed").value = dev_state.speed;
-            _("rng_brightness").value = dev_state.brghtns;
-            draw_modes();
-        });
-	});
-
-
+async function load() {
+    const data = await apiGetJson('modes.json');
+    if (!data || !Array.isArray(data.names) || !data.names.length || !data.names.every(name => typeof name === 'string')) throw new Error(lang('invalid_response'));
+    modes = data.names; modeLimit = modes.length;
+    await refreshValues(); drawControls(); startStatePolling(updateControls);
 }

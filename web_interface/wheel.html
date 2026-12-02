@@ -1,36 +1,25 @@
-<!Doctype html>
-<html>
-
+<!doctype html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width,initial-scale=0.8,maximum-scale=0.8,user-scalable=no,minimal-ui">
-    <meta content="true" name="HandheldFriendly" />
-    <meta content="width" name="MobileOptimized" />
-    <meta content="yes" name="apple-mobile-web-app-capable" />
-    <meta name="theme-color" content="#36393E">
-    
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#FAF8F5">
     <meta name="description" content="McLighting">
-    <title>McLighting</title>
-
-    <link rel="stylesheet" type="text/css" href="style.css">
+    <title>McLighting · Color wheel</title>
+    <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
-    <script src="js/wheel.js"></script>
     <script src="js/control.js"></script>
+    <script src="js/wheel.js"></script>
 </head>
-
-<body onload="loadLang()">
-	<div class="container">
-		<div id="menuList"></div>
-		<div id="status"></div>
-	</div>
-    <br>
-    <div class="container centered col-12">
-            <canvas id="myCanvas" width="360" height="360"></canvas>
-            <div id="colorPalette" class="form-group "></div>
-            <div class="card-panel" id="sel_color">pick a color
-                <!-- <div id="sel_color">pick a color</div> -->
-            </div>
-    </div>
+<body data-page="wheel" onload="loadLang()">
+    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
+    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="wheel">Color wheel</span></p><h1 data-translate="wheel">Color wheel</h1><p class="page-description" data-translate="wheel_intro">Choose a color from the wheel or the palette.</p></div><div id="status" role="status" aria-live="polite"></div></div><div class="wheel-layout">
+    <section class="panel wheel-panel" aria-label="Color wheel"><canvas id="myCanvas" width="360" height="360"></canvas></section>
+    <section class="panel color-panel">
+        <h2 data-translate="selected_color">Selected color</h2><div class="card-panel" id="sel_color">—</div>
+        <h2 data-translate="palette">Palette</h2><div id="colorPalette"></div>
+    </section>
+</div></main>
+    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
 </body>
-
 </html>

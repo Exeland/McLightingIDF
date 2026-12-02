@@ -1,483 +1,187 @@
-const json_tag_menu = "menu";
-const json_tag_html = "html";
-const json_tag_html_input = "inpt";
-const json_tag_html_select = "sel";
-const json_tag_html_timex = "timex";
-const json_tag_html_btn = "btn"
-const json_tag_html_menu = "menu";
-
-const json_tag_id = "id";
-const json_tag_id_pswd = "pswd";
-const json_tag_id_ssid = "ssid";
-const json_tag_id_enbl = "enbl";
-const json_tag_id_hst = "hst";
-const json_tag_id_prt = "prt";
-const json_tag_id_usr = "usr";
-const json_tag_id_clnt = "clnt";
-const json_tag_id_tpc = "tpc";
-const json_tag_id_val = "val";
-
-const json_tag_type = "type";
-const json_tag_type_password = "pswd";
-const json_tag_type_text = "txt";
-const json_tag_type_checkbox = "chbx";
-const json_tag_type_number = "num";
-const json_tag_type_date = "date";
-
-const json_tag_type_date_time = "date_time";
-
-const json_tag_value = "val";
-const json_tag_options = "opt";
-
-const sett_file_name = "settings.conf";
-
-var menu_Json = {};
-var sett_Json = {};
-
-function draw_btns(id){
-	let html = "";
-	html += "<div class='row'><div class='col-6'>";
-	html += html_btn_choose_file("load_from_file", "green", "upload_sett_file");
-	html += "</div><div class='col-6'>";
-	html += html_simple_btn("update_from_dev", "green", "load()");
-	html += "</div></div>";
-	html += "<div class='row'><div class='col-6'>";
-	html += html_simple_btn("save_to_file", "green", "download_sett_file()");
-	html += "</div><div class='col-6'>";
-	html += html_simple_btn("save_to_dev", "red", "save()");
-	html += "</div></div>";
-	html += "<div class='row'><div class='col-6'>";
-	html += "</div><div class='col-6'>";
-	html += html_simple_btn("reset", "red", "reset()");
-	html += "</div></div>";
-	_(id).innerHTML = html;
+'use strict';
+const sections = ['auth', 'ap', 'nw', 'sys'];
+const fieldIds = {auth:['pswd'], ap:['ssid','pswd'], nw:['enbl','ssid','pswd'], sys:['lang','led_cnt','led_order']};
+const orderOptions = ['RGB','GBR','BRG','RBG','GRB','BGR'];
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+let schema = null, baseline = {}, draft = {}, settingsBusy = false, settingsReady = false, persistencePending = false;
+const inputs = new Map();
+function settingLabel(group, id) { return lang('setting_name_' + group + '_' + id); }
+function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function checkValueType(group, id, value) {
+    if (id === 'enbl') return typeof value === 'boolean';
+    if (id === 'led_cnt') return Number.isInteger(value);
+    if (id === 'lang') return ['ru','en'].includes(value);
+    if (id === 'led_order') return orderOptions.includes(value);
+    return typeof value === 'string';
 }
-
+function validateSetting(group, id, value) {
+    const invalid = () => { throw new Error(settingLabel(group,id) + ': ' + lang('invalid_value')); };
+    if (!checkValueType(group, id, value)) invalid();
+    if (id === 'led_cnt' && (value < 1 || value > 384)) invalid();
+    if (typeof value !== 'string') return;
+    const n = bytes(value);
+    if (/["\x00-\x1f\x7f]/.test(value)) invalid(); // Shell has no quote-escape syntax.
+    if (id === 'ssid' && (n > 31 || (group === 'ap' && n === 0))) invalid();
+    if (id === 'pswd' && (group === 'auth' ? n < 8 || n > 31 : n !== 0 && (n < 8 || n > 63))) invalid();
+    // Reject malformed UTF-16 (encodeURIComponent would otherwise throw later).
+    try { encodeURIComponent(value); } catch (_) { invalid(); }
+}
+function buildSettingCommand(group, id, value) {
+    validateSetting(group,id,value);
+    const command = 'set ' + group + '.' + id + ' ' + (typeof value === 'string' ? '"' + value + '"' : String(value));
+    commandUrl(command); // validate full decoded length before sending anything.
+    return command;
+}
+function validateSchema(data) {
+    if (!isObject(data)) throw new Error(lang('invalid_response'));
+    for (const group of sections) {
+        if (!Array.isArray(data[group])) throw new Error(lang('invalid_response'));
+        for (const id of fieldIds[group]) {
+            if (data[group].filter(f => isObject(f) && f.id === id).length !== 1) throw new Error(lang('invalid_response'));
+        }
+    }
+    return data;
+}
+function cloneSettings(data) { return JSON.parse(JSON.stringify(data)); }
+function settingNotice(text) { _('settings_notice').textContent = text; }
+function updateButtons() {
+    for (const el of document.querySelectorAll('#settingsList input, #settingsList select, #settingsList button, #sett_btns button, #sett_btns input'))
+        el.disabled = settingsBusy || (!settingsReady && el.id !== 'reload_settings');
+}
+function setBusy(value) { settingsBusy = value; updateButtons(); }
+function drawSettings() {
+    const root = _('settingsList'); root.replaceChildren(); inputs.clear();
+    for (const group of sections) {
+        const details = element('details', undefined, 'settings-section'); details.open = true;
+        details.appendChild(element('summary', lang('setting_name_' + group)));
+        for (const id of fieldIds[group]) {
+            const row = element('div', undefined, 'setting-row'), label = element('label', settingLabel(group,id));
+            const input = element(id === 'lang' || id === 'led_order' ? 'select' : 'input');
+            input.id = group + '_' + id; label.htmlFor = input.id;
+            if (input.tagName === 'SELECT') {
+                const opts = id === 'lang' ? ['ru','en'] : orderOptions;
+                for (const option of opts) { const opt = element('option', lang('setting_name_' + group + '_' + id + '_' + option)); opt.value = option; input.appendChild(opt); }
+                input.value = draft[group][id];
+            } else if (id === 'enbl') { input.type = 'checkbox'; input.checked = draft[group][id]; }
+            else {
+                input.type = id === 'pswd' ? 'password' : id === 'led_cnt' ? 'number' : 'text';
+                input.value = draft[group][id];
+                if (id === 'led_cnt') { input.min = '1'; input.max = '384'; input.step = '1'; }
+                if (id === 'pswd') input.autocomplete = 'new-password';
+                if (id === 'ssid') input.autocomplete = 'off';
+            }
+            input.addEventListener('input', () => {
+                draft[group][id] = id === 'enbl' ? input.checked : id === 'led_cnt' ? input.valueAsNumber : input.value;
+            });
+            const controls = element('div', undefined, 'setting-control'); controls.appendChild(input);
+            if (id === 'pswd') { const button = element('button', lang('show')); button.type = 'button'; button.addEventListener('click', () => show_pswd(input.id,button)); controls.appendChild(button); }
+            row.append(label, controls, element('small', lang('setting_desc_' + group + '_' + id)));
+            details.appendChild(row); inputs.set(group+'.'+id,input);
+        }
+        root.appendChild(details);
+    }
+    updateButtons();
+}
+function drawButtons() {
+    const root = _('sett_btns'); root.replaceChildren();
+    const file = element('input'); file.type = 'file'; file.accept = '.conf,.json'; file.id = 'import_settings';
+    file.addEventListener('change', async () => {
+        if (!file.files[0] || settingsBusy) return;
+        setBusy(true);
+        try {
+            if (file.files[0].size > 16384) throw new Error(lang('invalid_file'));
+            const imported = importSettings(JSON.parse(await file.files[0].text()));
+            draft = imported.data; drawSettings(); settingNotice(lang('import_ready') + (imported.ignored ? ' ' + lang('ignored_fields') + ': ' + imported.ignored : ''));
+        } catch (_) { settingNotice(lang('invalid_file')); }
+        finally { file.value = ''; setBusy(false); }
+    });
+    root.appendChild(file);
+    for (const [id,key,fn] of [
+        ['load_settings_file','load_from_file',() => file.click()],
+        ['reload_settings','update_from_dev',() => { if (!settingsReady || confirm(lang('reload_confirm'))) load().catch(() => {}); }],
+        ['export_settings','save_to_file',exportSettings], ['save_settings','save_to_dev',save], ['reset_device','reset',reset]
+    ]) { const button = element('button', lang(key)); button.id = id; button.addEventListener('click',fn); root.appendChild(button); }
+    updateButtons();
+}
 async function load() {
-	_("settingsList").innerHTML = "";
-	_("sett_btns").innerHTML = "";
-	sett_Json = {};
-	menu_Json = await getJSONData("sett_menu.json");
-	parse_sett_val_json(menu_Json, "menu", sett_Json);
-	await load_vals(menu_Json, sett_Json);
-	console.log("load menu");
-	update_menu("menu", "settingsList");
-	draw_btns("sett_btns");
+    if (settingsBusy) return;
+    settingsReady = false; setBusy(true); drawButtons(); showMessage('loading');
+    try {
+        const nextSchema = validateSchema(await apiGetJson('sett_menu.json'));
+        const next = {};
+        for (const group of sections) {
+            const data = await apiGetJson('sett_' + group + '.json');
+            if (!isObject(data)) throw new Error(lang('invalid_response'));
+            next[group] = {};
+            for (const id of fieldIds[group]) {
+                if (!own(data,id) || !checkValueType(group,id,data[id])) throw new Error(lang('invalid_response'));
+                next[group][id] = data[id];
+            }
+        }
+        schema = nextSchema; baseline = cloneSettings(next); draft = next; settingsReady = true;
+        // Reload is a RAM snapshot, not evidence that a previous NVS save succeeded.
+        drawSettings(); settingNotice(persistencePending ? lang('persistence_unknown') : ''); showMessage('connected');
+    } catch (error) {
+        _('settingsList').replaceChildren(); settingNotice(lang('settings_load_failed')); showMessage('disconnected'); throw error;
+    } finally { setBusy(false); }
 }
-
-function update_menu(json_name, html_id) {
-	// console.log("json_name:", json_name, ", html_id: ", html_id);
-	draw_menu(html_id, esc(json_name));
+function importSettings(data) {
+    if (!isObject(data)) throw new Error(lang('invalid_file'));
+    const next = cloneSettings(draft); let count = 0, ignored = 0;
+    for (const group of Object.keys(data)) {
+        if (!sections.includes(group)) { ignored++; continue; }
+        if (!Array.isArray(data[group])) throw new Error(lang('invalid_file'));
+        const seen = new Set();
+        for (const field of data[group]) {
+            if (!isObject(field) || typeof field.id !== 'string' || !own(field,'val')) throw new Error(lang('invalid_file'));
+            if (!fieldIds[group].includes(field.id)) { ignored++; continue; }
+            if (seen.has(field.id)) throw new Error(lang('invalid_file'));
+            seen.add(field.id); validateSetting(group,field.id,field.val); next[group][field.id] = field.val; count++;
+        }
+    }
+    if (!count) throw new Error(lang('invalid_file'));
+    return {data:next,ignored};
 }
-
-function toggle_menu(json_name, html_id) {
-	let obj = _(html_id);
-	if (obj.innerHTML == "") {
-		update_menu(json_name, html_id);
-	}
-	else {
-		obj.innerHTML = "";
-	}
+function exportSettings() {
+    if (!settingsReady || settingsBusy || !confirm(lang('export_warning'))) return;
+    try {
+        const data = {};
+        for (const group of sections) data[group] = fieldIds[group].map(id => {
+            validateSetting(group,id,draft[group][id]);
+            return {...schema[group].find(f => f.id === id), val:draft[group][id]};
+        });
+        download_file('settings.conf',data);
+    } catch (error) { settingNotice(error.message); }
 }
-
-async function load_vals(menu_Json, sett_Json) {
-	for (key in sett_Json) {
-		const val_Json = await getJSONData("sett_" + key + ".json");
-		// console.log("val_Json:", val_Json);
-		for (key1 in val_Json) {
-			// console.log("key1:", key1);
-			for (let j = 0; j < sett_Json[key].length; j++) {
-				if (key1 == sett_Json[key][j][json_tag_id]) {
-					sett_Json[key][j][json_tag_value] = val_Json[key1];
-				}
-			}
-			if (menu_Json.hasOwnProperty(key)) {
-				for (let j = 0; j < menu_Json[key].length; j++) {
-					if (key1 == menu_Json[key][j][json_tag_id]) {
-						menu_Json[key][j][json_tag_value] = val_Json[key1];
-					}
-				}
-			}
-		}
-	}
-}
-
-function parse_sett_val_json(menu_json, menu_name, ret_val_json) {
-	// console.log("menu name:", menu_name);
-	// console.log("json data:", menu_json);
-
-	if (!isEmptyObject(menu_json)) {
-		if (menu_json.hasOwnProperty(menu_name)) {
-			const sort_json = menu_json[menu_name];
-			let json2;
-			// console.log("sort_json",sort_json);
-			for (let i = 0; i < sort_json.length; i++) {
-				const param_json = sort_json[i];
-				// console.log("param_json:", param_json);
-				if (param_json.hasOwnProperty(json_tag_html) &&
-					param_json.hasOwnProperty(json_tag_id)) {
-					// console.log("json_tag_html:", param_json[json_tag_html]);
-					switch (param_json[json_tag_html]) {
-						case json_tag_html_menu: {
-							if (param_json.hasOwnProperty(json_tag_value)) {
-								let arr = param_json[json_tag_value];
-								let len = arr.length;
-								console.log("arr:", arr, "len:", len);
-								for (let j = 0; j < len; j++) {
-									// console.log("arr", j, arr[j]);
-									ret_val_json[arr[j]] = [];
-									parse_sett_val_json(menu_json, arr[j], ret_val_json);
-									// console.log("menu ret_val_json", ret_val_json);
-								}
-							}
-							break;
-						}
-
-						case json_tag_html_select:
-						case json_tag_html_timex:
-						case json_tag_html_input: {
-							let tmp = {};
-							tmp[json_tag_id] = param_json[json_tag_id];
-							if (param_json.hasOwnProperty(json_tag_value)) {
-								tmp[json_tag_value] = param_json[json_tag_value];
-							}
-							ret_val_json[menu_name].push(tmp);
-							break;
-						};
-					}
-				}
-			}
-		}
-	}
-}
-
-function set_html_start(json_type, json_id, html_sub_id) {
-	return "<div class='row'>"
-		+ "<div class='col-6'>"
-		+ "<label class='settingName "
-		+ ((json_type == json_tag_type_checkbox) ? "labelFix" : "")
-		+ "' for='" + json_id + "'>" + lang("setting_name_" + html_sub_id) + ":</label>"
-		+ "</div>"
-		+ "<div class='col-6'>";
-}
-
-function set_html_end(html_sub_id) {
-	return "</div>"
-		+ "</div>"
-		+ "<div class='row'>"
-		+ "<div class='col-12'>"
-		+ "<p>" + lang("setting_desc_" + html_sub_id) + "</p>"
-		+ "</div>"
-		+ "</div>";
-}
-
-function draw_menu(html_id, js_key) {
-	if (menu_Json.hasOwnProperty(js_key)) {
-		let m_json = menu_Json[js_key];
-		let html = "";
-
-		// console.log(m_json);
-
-		for (let i = 0; i < m_json.length; i++) {
-			const cur_sett_json = m_json[i];
-			// console.log("param_json:", cur_sett_json);
-			if (cur_sett_json.hasOwnProperty(json_tag_html) &&
-				cur_sett_json.hasOwnProperty(json_tag_id)) {
-				let json_html = cur_sett_json[json_tag_html];
-				let json_id = cur_sett_json[json_tag_id];
-				let json_type;
-				let json_value;
-				let json_option;
-				let html_sub_id;
-
-
-				if (cur_sett_json.hasOwnProperty(json_tag_value)) {
-					json_value = cur_sett_json[json_tag_value];
-				}
-
-				if (sett_Json.hasOwnProperty(js_key)) {
-					let l = sett_Json[js_key].length;
-					for (let k = 0; k < l; k++) {
-						if (sett_Json[js_key][k].hasOwnProperty(json_tag_id) &&
-							sett_Json[js_key][k].hasOwnProperty(json_tag_value) &&
-							(sett_Json[js_key][k][json_tag_id]) == json_id) {
-							json_value = sett_Json[js_key][k][json_tag_value];
-							break;
-						}
-					}
-				}
-				if (cur_sett_json.hasOwnProperty(json_tag_type)) {
-					json_type = cur_sett_json[json_tag_type];
-				}
-				if (cur_sett_json.hasOwnProperty(json_tag_options)) {
-					json_option = cur_sett_json[json_tag_options];
-				}
-
-				html_sub_id = js_key + "_" + json_id;
-
-				// console.log("html_sub_id: " + html_sub_id);
-				// console.log("html: " + json_html);
-				// console.log("id: " + json_id);
-				// console.log("type: " + json_type);
-				// console.log("value: " + json_value);
-				// console.log("option: " + json_option);
-
-				switch (json_html) {
-
-					case json_tag_html_menu: {
-						html += "<hr>";
-						for (let i = 0; i < json_value.length; i++) {
-							const tmp_val = json_value[i];
-							// console.log(tmp_val);
-							html += "<label id=\"set_menu_" +
-								tmp_val +
-								"\" class=\"button\" style=\"width:100%;\" onclick='toggle_menu(\"" +
-								tmp_val +
-								"\",\"set_submenu_" + tmp_val +
-								"\")'>" +
-								lang("setting_name_" + tmp_val) + "</label>";
-							html += "<div id=\"set_submenu_" + tmp_val + "\"></div>";
-							html += "<hr>";
-						}
-						break;
-					}
-
-					case json_tag_html_input:
-						switch (json_type) {
-
-							case json_tag_type_checkbox: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<label class='checkBoxContainer'><input type='checkbox' name='" + html_sub_id + "' " + (json_value ? "checked" : "") + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.checked)'><span class='checkmark'></span></label>"
-								+ set_html_end(html_sub_id);
-								break;
-							}
-
-							case json_tag_type_number: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<input type='number' name='" + html_sub_id + "' value=" + json_value + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",parseInt(this.value))'>"
-								+ set_html_end(html_sub_id);
-								break;
-							}
-
-							case json_tag_type_text: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<input type='text' name='" + html_sub_id + "' value='" + json_value.toString() + "' " + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.value)'>"
-								+ set_html_end(html_sub_id);
-								break;
-							}
-
-							case json_tag_type_password: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<input type='password' id='s_" + html_sub_id + "' value='" + json_value.toString() + "' " + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.value)'>"
-								+ "<div class='row'>"
-								+ "<button id='s_btn_" + html_sub_id + "' onclick='show_pswd(\"s_" + html_sub_id + "\", this)' class=\"left\">" + lang("show") + "</button>"
-								+ "</div>"
-								+ set_html_end(html_sub_id);
-								break;
-							}
-
-							default: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<input type='" + json_type + "' name='" + html_sub_id + "' value='" + json_value.toString() + "' " + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.value)'>"
-								+ set_html_end(html_sub_id);
-							}
-						}
-
-						break;
-
-					case json_tag_html_select:
-						html += set_html_start(json_type, json_id, html_sub_id)
-						+ "<select "
-						+ " id='s_" + html_sub_id + "'"
-						+ " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.value)'>";
-						for (let i = 0; i < json_option.length; i++) {
-							html += "<option value=\"" + json_option[i] +"\"";
-							if (json_option[i] == json_value)
-								html += " selected";
-							html += ">" + lang("setting_name_" + html_sub_id + "_" + json_option[i]) + "</option >";
-						}
-						html += " </select>"
-						+ set_html_end(html_sub_id);
-						break
-
-					case json_tag_html_timex:
-						switch (json_type) {
-
-							case json_tag_type_date_time: {
-								const tm = new Date(json_value * 1000);
-								const f_time = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-								const f_date = new Intl.DateTimeFormat('ru', { day: '2-digit', month: '2-digit', year: 'numeric' });
-								const t = f_time.format(tm);
-								const d = f_date.format(tm);
-
-								const d_id = html_sub_id + '_d';
-								const t_id = html_sub_id + '_t';
-
-								html += set_html_start(json_type, json_id, d_id)
-								+ "<input type='text' name='" + d_id + "' id='" + d_id + "' value='" + d + "' " + " onchange='set_time_val(\"" + t_id + "\",\"" + d_id + "\",\"" + js_key + "\",\"" + json_id + "\")'>"
-								+ set_html_end(d_id)
-								+ set_html_start(json_type, json_id, t_id)
-								+ "<input type='text' name='" + t_id + "' id='" + t_id + "' value='" + t + "' " + " onchange='set_time_val(\"" + t_id + "\",\"" + d_id + "\",\"" + js_key + "\",\"" + json_id + "\")'>"
-								+ set_html_end(t_id);
-
-								_(html_id).innerHTML = html;
-								let obj_tm = _(t_id);
-								AddAutoSlash(obj_tm, [23,59,59], ":");
-								break;
-							}
-
-							default: {
-								html += set_html_start(json_type, json_id, html_sub_id)
-								+ "<input type='text' name='" + html_sub_id + "' value='" + json_value.toString() + "' " + " onchange='set_val(\"" + js_key + "\",\"" + json_id + "\",this.value)'>"
-								+ set_html_end(html_sub_id);
-							}
-
-						}
-						break;
-
-					case json_tag_html_btn: {
-						html += set_html_start(json_type, json_id, html_sub_id)
-						+ "<button " + json_value + ">" + lang(html_sub_id) + "</button>"
-						+ set_html_end(html_sub_id);
-						break;
-					}
-
-					default:
-						break;
-				}
-
-			}
-		}
-		_(html_id).innerHTML = html;
-	}
-}
-
-function setup_logic() {
-	let lgc_type = document.getElementById("s_logic_type").value;
-	console.log("logic type:", lgc_type);
-	if (lgc_type > 0) {
-		redirect("logic_"+lgc_type+".html");
-	}
-}
-function set_time_val(t_id, d_id, key, id) {
-	let d_parts = _(d_id).value.split('.');
-	let t_parts = _(t_id).value.split(':');
-
-	if (d_parts.length != 3){
-		_(d_id).value = "";
-		return;
-	}
-	if(t_parts.length != 3){
-		_(t_id).value = "";
-		return;
-	}
-
-	let t = new Date(d_parts[2], d_parts[1] - 1, d_parts[0], t_parts[0], t_parts[1], t_parts[2]);
-	if (t && t > 0) {
-		let t_val = t.getTime() / 1000
-		// console.log("set date: ", _(d_id).value);
-		// console.log("set time: ", _(t_id).value);
-		// console.log("set x time:", t_val);
-		set_val(key, id, t_val)
-	}
-}
-
-function set_val(key, id, value) {
-	console.log('set_val:', key, id, value)
-	if (key && id && sett_Json.hasOwnProperty(key)) {
-		let curr_json = sett_Json[key];
-		let len = curr_json.length;
-		for (let i = 0; i < len; i++) {
-			console.log(curr_json[i][esc(json_tag_id)])
-			if (curr_json[i][esc(json_tag_id)] === id) {
-				sett_Json[key][i][esc(json_tag_value)] = value;
-			}
-		}
-	}
-}
-
-function update_savesett_frome_json(e) {
-	let file_json = JSON.parse(e.target.result);
-	console.info(file_json);
-	for (let key in file_json) {
-		if (sett_Json.hasOwnProperty(key)) {
-			let merge1 = file_json[key];
-			let merge2 = sett_Json[key];
-			let len = merge1.length;
-			for (let i = 0; i < len; i++) {
-				let id = merge1[i][esc(json_tag_id)];
-				let value = merge1[i][esc(json_tag_value)];
-				for (let j = 0; j < len; j++) {
-					if (id === merge2[j][esc(json_tag_id)]) {
-						console.log("update:", key, id, value);
-						sett_Json[key][j][esc(json_tag_value)] = value;
-						break;
-					}
-				}
-			}
-		}
-	}
-	update_menu("menu", "settingsList");
-}
-
-function upload_sett_file(id) {
-	upload_file(id, update_savesett_frome_json);
-}
-
-function download_sett_file() {
-	download_file(sett_file_name, sett_Json);
-}
-
 async function save() {
-	let adr;
-	let flg_change = false;
-	for (let key in sett_Json) {
-		if (sett_Json.hasOwnProperty(key) &&
-			menu_Json.hasOwnProperty(key)) {
-			let merge1 = sett_Json[key];
-			let merge2 = menu_Json[key];
-			let len = merge1.length;
-			for (let i = 0; i < len; i++) {
-				if (merge1[i][esc(json_tag_value)] != merge2[i][esc(json_tag_value)]) {
-					let val = merge1[i][esc(json_tag_value)];
-					adr = "run?cmd=set " + key + "." + merge1[i][esc(json_tag_id)] + ' ';
-					if (typeof val === "string") { adr += '"'; }
-					adr += val;
-					if (typeof val === "string") { adr += '"'; }
-					console.log(adr);
-					const response = await fetch(adr);
-					if (response.ok) {
-						flg_change = true;
-					}
-				}
-			}
-		}
-	}
-	if (flg_change) {
-		adr = "run?cmd=save settings";
-		await fetch(adr);
-		console.log(adr);
-		setTimeout(function () {
-			load();
-		}, 1000);
-	}
+    if (!settingsReady || settingsBusy) return;
+    let changes;
+    try {
+        changes = [];
+        for (const group of sections) for (const id of fieldIds[group]) if (draft[group][id] !== baseline[group][id])
+            changes.push({group,id,value:draft[group][id],command:buildSettingCommand(group,id,draft[group][id])});
+        if (draft.nw.enbl && !draft.nw.ssid) throw new Error(lang('ssid_required'));
+    } catch (error) { settingNotice(error.message); return; }
+    if (!changes.length && !persistencePending) { settingNotice(lang('no_changes')); return; }
+    setBusy(true); showMessage('loading'); let applied = 0;
+    try {
+        for (const change of changes) {
+            // Even a lost response may mean a mutation happened on the device.
+            persistencePending = true;
+            await apiCommand(change.command);
+            baseline[change.group][change.id] = change.value; applied++;
+        }
+        await apiCommand('save settings'); persistencePending = false;
+        settingNotice(lang('settings_saved')); showMessage('connected');
+    } catch (_) {
+        settingNotice(lang('settings_partial') + ' ' + applied + '/' + changes.length + '. ' + lang('persistence_unknown'));
+        showMessage('disconnected');
+    } finally { setBusy(false); }
 }
-
-async function sync_time() {
-	let response;
-	const today = new Date();
-	let adr = "run?cmd=set sys.t " + Math.round(today.getTime() / 1000);
-	console.log(adr);
-	response = await fetch(adr);
-	if (response.ok) {
-		adr = "run?cmd=set sys.tz " + today.getTimezoneOffset() / 60;
-		console.log(adr);
-		await fetch(adr);
-		load();
-	}
-}
-
-function reset() {
-	adr = "run?cmd=reset";
-	fetch(adr);
+async function reset() {
+    if (settingsBusy || !settingsReady || !confirm(lang('reset_confirm'))) return;
+    setBusy(true);
+    try { await apiCommand('reset'); settingNotice(lang('reset_requested')); }
+    catch (_) { settingNotice(lang('reset_unknown')); }
+    finally { setBusy(false); }
 }

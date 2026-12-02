@@ -1,222 +1,358 @@
 /*
- * ota_http_updater.c
- *
- *  Created on: Jan 13, 2022
- *      Author: exeland
+ * @FilePath: ota_http_updater.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-01
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
  */
+#include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
-#include "esp_system.h"
-#include "esp_event.h"
-#include "esp_event_loop.h"
-#include "esp_log.h"
-#include "esp_ota_ops.h"
-#include "esp_http_client.h"
-#include "esp_flash_partitions.h"
-#include "esp_partition.h"
-#include "esp_image_format.h"
-#include "nvs.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "sdkconfig.h"
+#include "esp_ota_ops.h"
+#include "esp_image_format.h"
+#include "esp_partition.h"
 #include "ota_http_updater.h"
 
-static const char *TAG="ota updater";
+#define OTA_FIRST_SEGMENT_OFFSET (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t))
+#define OTA_HEADER_SIZE (OTA_FIRST_SEGMENT_OFFSET + sizeof(esp_app_desc_t))
+#define OTA_MIN_IMAGE_SIZE (((OTA_HEADER_SIZE + 1U) + 15U) & ~(size_t)15U)
 
-#define BUFFSIZE 16384
-#define HASH_LEN 32 /* SHA-256 digest length */
+static const char TAG[] = "ota updater";
 
-static esp_ota_handle_t update_handle = 0 ;
-static const esp_partition_t *update_partition = NULL;
-bool image_header_was_checked = false;
-
-static bool diagnostic(void)
+typedef struct
 {
-    return true;
+  const esp_partition_t *partition;
+  const esp_partition_t *running;
+  esp_ota_handle_t handle;
+  bool handle_open;
+  size_t expected;
+  size_t received;
+  size_t header_used;
+  uint8_t header[OTA_HEADER_SIZE];
+  char project_name[sizeof(((esp_app_desc_t *)0)->project_name)];
+} ota_session_t;
+
+static ota_session_t session;
+static TaskHandle_t owner;
+/* Once activation is attempted, do not erase another slot until reboot,
+ * even if the SDK returns an error (metadata may have changed). */
+static bool activation_locked;
+
+static bool owns_session(void)
+{
+  TaskHandle_t current = xTaskGetCurrentTaskHandle();
+  bool result;
+  taskENTER_CRITICAL();
+  result = owner != NULL && owner == current;
+  taskEXIT_CRITICAL();
+  return result;
 }
 
-static void print_sha256 (const uint8_t *image_hash, const char *label)
+static void release_session(bool lock_activation)
 {
-    char hash_print[HASH_LEN * 2 + 1];
-    hash_print[HASH_LEN * 2] = 0;
-    for (int i = 0; i < HASH_LEN; ++i) {
-        sprintf(&hash_print[i * 2], "%02x", image_hash[i]);
-    }
-    ESP_LOGI(TAG, "%s: %s", label, hash_print);
+  memset(&session, 0, sizeof(session));
+  taskENTER_CRITICAL();
+  if (lock_activation)
+    activation_locked = true;
+  owner = NULL;
+  taskEXIT_CRITICAL();
+}
+
+/* SDK v3.4 has no esp_ota_abort(). esp_ota_end() frees the handle even
+ * when validation fails. Never select a partition on the abort path. */
+static void discard_session(void)
+{
+  if (session.handle_open)
+  {
+    esp_err_t err = esp_ota_end(session.handle);
+    session.handle_open = false;
+    if (err != ESP_OK)
+      ESP_LOGD(TAG, "Discarded OTA handle: %s", esp_err_to_name(err));
+  }
+  release_session(false);
+}
+
+static esp_err_t fail_session(esp_err_t err)
+{
+  ESP_LOGE(TAG, "OTA session failed: %s", esp_err_to_name(err));
+  discard_session();
+  return err;
+}
+
+static bool same_partition(const esp_partition_t *a, const esp_partition_t *b)
+{
+  return a != NULL && b != NULL && a->address == b->address;
+}
+
+/* Require the known running slot to be the selected boot slot. A mismatch
+ * can mean a pending reboot or fallback from a damaged image. Fail closed. */
+static bool boot_matches_running(void)
+{
+  return same_partition(esp_ota_get_running_partition(), session.running) &&
+         same_partition(esp_ota_get_boot_partition(), session.running);
 }
 
 void CheckOTAUpdate(void)
 {
-    ESP_LOGI(TAG, "Start CheckOTAUpdateCheck ...");
-
-    const esp_partition_t *configured = esp_ota_get_boot_partition();
-    const esp_partition_t *running = esp_ota_get_running_partition();
-
-    if (configured != running) {
-        ESP_LOGW(TAG, "Configured OTA boot partition at offset 0x%08x, but running from offset 0x%08x", configured->address, running->address);
-        ESP_LOGW(TAG, "(This can happen if either the OTA boot data or preferred boot image become corrupted somehow.)");
-    }
-    ESP_LOGI(TAG, "Running partition type %d subtype %d (offset 0x%08x)", running->type, running->subtype, running->address);
-
-//    uint8_t sha_256[HASH_LEN] = { 0 };
-//    esp_partition_t partition;
-//
-//    // get sha256 digest for the partition table
-//    partition.address   = ESP_PARTITION_TABLE_OFFSET;
-//    partition.size      = ESP_PARTITION_TABLE_MAX_LEN;
-//    partition.type      = ESP_PARTITION_TYPE_DATA;
-//    esp_partition_get_sha256(&partition, sha_256);
-//    print_sha256(sha_256, "SHA-256 for the partition table: ");
-//
-//    // get sha256 digest for bootloader
-//    partition.address   = ESP_BOOTLOADER_OFFSET;
-//    partition.size      = ESP_PARTITION_TABLE_OFFSET;
-//    partition.type      = ESP_PARTITION_TYPE_APP;
-//    esp_partition_get_sha256(&partition, sha_256);
-//    print_sha256(sha_256, "SHA-256 for bootloader: ");
-//
-//    // get sha256 digest for running partition
-//    esp_partition_get_sha256(esp_ota_get_running_partition(), sha_256);
-//    print_sha256(sha_256, "SHA-256 for current firmware: ");
-//
-//    const esp_partition_t *running = esp_ota_get_running_partition();
-//    esp_ota_img_states_t ota_state;
-//    esp_err_t res_stat_partition = esp_ota_get_state_partition(running, &ota_state);
-//    switch (res_stat_partition)
-//    {
-//        case ESP_OK:
-//            ESP_LOGI(TAG,"CheckOTAUpdate Partition: ESP_OK\n");
-//            if (esp_ota_get_state_partition(running, &ota_state) == ESP_OK) {
-//                if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-//                    // run diagnostic function ...
-//                    bool diagnostic_is_ok = diagnostic();
-//                    if (diagnostic_is_ok) {
-//                        ESP_LOGI(TAG, "Diagnostics completed successfully! Continuing execution ...");
-//                        esp_ota_mark_app_valid_cancel_rollback();
-//                    } else {
-//                        ESP_LOGE(TAG, "Diagnostics failed! Start rollback to the previous version ...");
-//                        esp_ota_mark_app_invalid_rollback_and_reboot();
-//                    }
-//                }
-//            }
-//            break;
-//        case ESP_ERR_INVALID_ARG:
-//            ESP_LOGE(TAG,"CheckOTAUpdate Partition: ESP_ERR_INVALID_ARG\n");
-//            break;
-//        case ESP_ERR_NOT_SUPPORTED:
-//            ESP_LOGE(TAG,"CheckOTAUpdate Partition: ESP_ERR_NOT_SUPPORTED\n");
-//            break;
-//        case ESP_ERR_NOT_FOUND:
-//            ESP_LOGE(TAG,"CheckOTAUpdate Partition: ESP_ERR_NOT_FOUND\n");
-//            break;
-//    }
-//    if (esp_ota_get_state_partition(running, &ota_state) == ESP_OK) {
-//        if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-//            // run diagnostic function ...
-//            bool diagnostic_is_ok = diagnostic();
-//            if (diagnostic_is_ok) {
-//                ESP_LOGI(TAG, "Diagnostics completed successfully! Continuing execution ...");
-//                esp_ota_mark_app_valid_cancel_rollback();
-//            } else {
-//                ESP_LOGE(TAG, "Diagnostics failed! Start rollback to the previous version ...");
-//                esp_ota_mark_app_invalid_rollback_and_reboot();
-//            }
-//        }
-//    }
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  const esp_partition_t *boot = esp_ota_get_boot_partition();
+  if (running == NULL || boot == NULL)
+  {
+    ESP_LOGW(TAG, "Boot partition information unavailable");
+    return;
+  }
+  ESP_LOGI(TAG, "Running at 0x%08lx, boot at 0x%08lx",
+           (unsigned long)running->address, (unsigned long)boot->address);
+  if (!same_partition(running, boot))
+    ESP_LOGW(TAG, "Boot/running mismatch; OTA disabled until resolved");
 }
 
-esp_err_t ota_http_updater_start(void){
-
-  /* update handle : set by esp_ota_begin(), must be freed via esp_ota_end() */
-  update_handle = 0 ;
-  update_partition = NULL;
-
-  ESP_LOGI(TAG, "Starting OTA updater");
-
-  const esp_partition_t *configured = esp_ota_get_boot_partition();
-  const esp_partition_t *running = esp_ota_get_running_partition();
-
-  if (configured != running) {
-      ESP_LOGW(TAG, "Configured OTA boot partition at offset 0x%08x, but running from offset 0x%08x", configured->address, running->address);
-      ESP_LOGW(TAG, "(This can happen if either the OTA boot data or preferred boot image become corrupted somehow.)");
+esp_err_t ota_http_updater_start(size_t image_size)
+{
+#if !(defined(CONFIG_APP_UPDATE_CHECK_APP_SUM) && CONFIG_APP_UPDATE_CHECK_APP_SUM) && \
+    !(defined(CONFIG_APP_UPDATE_CHECK_APP_HASH) && CONFIG_APP_UPDATE_CHECK_APP_HASH)
+  /* SDK v3.4 can be built with both integrity checks disabled. Do not
+   * activate images on that configuration. Enable at least checksum. */
+  (void)image_size;
+  ESP_LOGE(TAG, "Enable APP_UPDATE_CHECK_APP_SUM or APP_UPDATE_CHECK_APP_HASH");
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+  TaskHandle_t current = xTaskGetCurrentTaskHandle();
+  if (current == NULL)
+    return ESP_ERR_INVALID_STATE;
+  taskENTER_CRITICAL();
+  if (owner != NULL || activation_locked)
+  {
+    taskEXIT_CRITICAL();
+    return ESP_ERR_INVALID_STATE;
   }
-  ESP_LOGI(TAG, "Running partition type %d subtype %d (offset 0x%08x)", running->type, running->subtype, running->address);
+  owner = current;
+  taskEXIT_CRITICAL();
 
+  if (image_size < OTA_MIN_IMAGE_SIZE)
+    return fail_session(ESP_ERR_INVALID_SIZE);
+  session.running = esp_ota_get_running_partition();
+  if (session.running == NULL || !boot_matches_running())
+    return fail_session(ESP_ERR_INVALID_STATE);
+  session.partition = esp_ota_get_next_update_partition(session.running);
+  if (session.partition == NULL)
+    return fail_session(ESP_ERR_NOT_FOUND);
+  if (session.partition->type != ESP_PARTITION_TYPE_APP ||
+      session.partition->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_0 ||
+      session.partition->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX ||
+      same_partition(session.partition, session.running))
+    return fail_session(ESP_ERR_OTA_PARTITION_CONFLICT);
+  if (image_size > session.partition->size)
+    return fail_session(ESP_ERR_INVALID_SIZE);
 
-  update_partition = esp_ota_get_next_update_partition(NULL);
-  ESP_LOGI(TAG, "Writing to partition subtype %d at offset 0x%x", update_partition->subtype, update_partition->address);
-
-  // deal with all receive packet
-  image_header_was_checked = false;
-
+  const esp_app_desc_t *app = esp_ota_get_app_description();
+  if (app == NULL)
+    return fail_session(ESP_ERR_OTA_VALIDATE_FAILED);
+  esp_app_desc_t running_desc;
+  memcpy(&running_desc, app, sizeof(running_desc));
+  if (running_desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
+      running_desc.project_name[0] == '\0' ||
+      memchr(running_desc.project_name, '\0', sizeof(running_desc.project_name)) == NULL)
+    return fail_session(ESP_ERR_OTA_VALIDATE_FAILED);
+  memcpy(session.project_name, running_desc.project_name, sizeof(session.project_name));
+  session.expected = image_size;
+  ESP_LOGI(TAG, "Receiving %u bytes for slot at 0x%08lx",
+           (unsigned)image_size, (unsigned long)session.partition->address);
   return ESP_OK;
 }
 
-#define OTA_HEADER_SZ (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+static bool matches_project(const esp_app_desc_t *desc)
+{
+  return desc->magic_word == ESP_APP_DESC_MAGIC_WORD &&
+         memchr(desc->project_name, '\0', sizeof(desc->project_name)) != NULL &&
+         strcmp(desc->project_name, session.project_name) == 0;
+}
 
-esp_err_t ota_http_updater_write(char *buf, size_t sz) {
+static esp_err_t validate_header(void)
+{
+  esp_image_header_t image;
+  esp_image_segment_header_t segment;
+  memcpy(&image, session.header, sizeof(image));
+  memcpy(&segment, session.header + sizeof(image), sizeof(segment));
+  if (image.magic != ESP_IMAGE_HEADER_MAGIC || image.segment_count == 0 ||
+      image.segment_count > ESP_IMAGE_MAX_SEGMENTS ||
+      segment.data_len > session.expected - OTA_FIRST_SEGMENT_OFFSET)
+    return ESP_ERR_OTA_VALIDATE_FAILED;
+
+#ifndef CONFIG_ESP8266_BOOT_COPY_APP
+  /* Mirror the SDK v3.4 entry-address check before erasing a first-MiB slot. */
+  const uint32_t first_mib = 0x100000;
+  const uint32_t flash_base = 0x40200010;
+  const uint32_t slot = session.partition->address;
+  if (slot < first_mib && session.partition->size <= first_mib - slot &&
+      (image.entry_addr <= flash_base + slot ||
+       image.entry_addr >= flash_base + slot + session.partition->size))
+    return ESP_ERR_OTA_VALIDATE_FAILED;
+#endif
+
+  if (segment.data_len >= sizeof(esp_app_desc_t))
+  {
+    /* Check early when the descriptor is already in the buffered prefix. */
+    esp_app_desc_t desc;
+    memcpy(&desc, session.header + OTA_FIRST_SEGMENT_OFFSET, sizeof(desc));
+    if (desc.magic_word == ESP_APP_DESC_MAGIC_WORD)
+      return matches_project(&desc) ? ESP_OK : ESP_ERR_OTA_VALIDATE_FAILED;
+  }
+  if (image.segment_count == 1)
+    return ESP_ERR_OTA_VALIDATE_FAILED;
+  return ESP_OK;
+}
+
+esp_err_t ota_http_updater_write(const void *data, size_t size)
+{
+  if (!owns_session())
+    return ESP_ERR_INVALID_STATE;
+  if (data == NULL || size == 0)
+    return fail_session(ESP_ERR_INVALID_ARG);
+  if (size > session.expected - session.received)
+    return fail_session(ESP_ERR_INVALID_SIZE);
+
+  const uint8_t *p = data;
+  size_t left = size;
   esp_err_t err;
-  if (image_header_was_checked == false) {
-    esp_app_desc_t new_app_info;
-    if (sz > OTA_HEADER_SZ) {
-      const esp_partition_t *running = esp_ota_get_running_partition();
-      // check current version with downloading
-      memset(&new_app_info, 0, sizeof(esp_app_desc_t));
-      memcpy(&new_app_info, &buf[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t)], sizeof(esp_app_desc_t));
-      ESP_LOGI(TAG, "New firmware version: %s", new_app_info.version);
-      esp_app_desc_t running_app_info;
-      if (esp_ota_get_partition_description(running, &running_app_info) == ESP_OK) {
-        ESP_LOGI(TAG, "Running firmware version: %s", running_app_info.version);
-      }
-
-//      const esp_partition_t *last_invalid_app = esp_ota_get_last_invalid_partition();
-//      esp_app_desc_t invalid_app_info;
-//      if (esp_ota_get_partition_description(last_invalid_app, &invalid_app_info) == ESP_OK) {
-//        ESP_LOGI(TAG, "Last invalid firmware version: %s", invalid_app_info.version);
-//      }
-
-//      // check current version with last invalid partition
-//      if (last_invalid_app != NULL) {
-//        if (memcmp(invalid_app_info.version, new_app_info.version, sizeof(new_app_info.version)) == 0) {
-//          ESP_LOGW(TAG, "New version is the same as invalid version.");
-//          ESP_LOGW(TAG, "Previously, there was an attempt to launch the firmware with %s version, but it failed.", invalid_app_info.version);
-//          ESP_LOGW(TAG, "The firmware has been rolled back to the previous version.");
-//          return ESP_OK;
-//        }
-//      }
-
-      image_header_was_checked = true;
-
-      err = esp_ota_begin(update_partition, OTA_SIZE_UNKNOWN, &update_handle);
-      if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_ota_begin failed (%s)", esp_err_to_name(err));
-        return err;
-      }
-      ESP_LOGI(TAG, "esp_ota_begin succeeded");
+  if (!session.handle_open)
+  {
+    size_t take = OTA_HEADER_SIZE - session.header_used;
+    if (take > left)
+      take = left;
+    memcpy(session.header + session.header_used, p, take);
+    session.header_used += take;
+    p += take;
+    left -= take;
+    if (session.header[0] != ESP_IMAGE_HEADER_MAGIC)
+      return fail_session(ESP_ERR_OTA_VALIDATE_FAILED);
+    if (session.header_used < OTA_HEADER_SIZE)
+    {
+      session.received += size;
+      return ESP_OK;
     }
-    else {
-      ESP_LOGE(TAG, "received package is not fit len");
+    err = validate_header();
+    if (err != ESP_OK)
+      return fail_session(err);
+    if (!boot_matches_running())
+      return fail_session(ESP_ERR_INVALID_STATE);
+    /* v3.4 over-rounds exact sector lengths. Full inactive-slot erase also
+     * removes stale image tails. No flash write before header validation. */
+    err = esp_ota_begin(session.partition, OTA_SIZE_UNKNOWN, &session.handle);
+    if (err != ESP_OK)
+      return fail_session(err);
+    session.handle_open = true;
+    err = esp_ota_write(session.handle, session.header, OTA_HEADER_SIZE);
+    if (err != ESP_OK)
+      return fail_session(err);
+  }
+  if (left != 0)
+  {
+    err = esp_ota_write(session.handle, p, left);
+    if (err != ESP_OK)
+      return fail_session(err);
+  }
+  session.received += size;
+  return ESP_OK;
+}
+
+/* Check the image's declared segment boundaries against the actual upload,
+ * not the erased partition size. SDK end() remains responsible for image
+ * checksum/hash/entry validation according to sdkconfig. Extra trailers
+ * are allowed (e.g. hash/signature/padding); they are not authenticated here. */
+static esp_err_t check_image_extent(void)
+{
+  esp_image_header_t image;
+  memcpy(&image, session.header, sizeof(image));
+  size_t offset = sizeof(image);
+  size_t descriptor_offset = 0;
+  for (unsigned i = 0; i < image.segment_count; ++i)
+  {
+    esp_image_segment_header_t segment;
+    if (sizeof(segment) > session.expected - offset)
+      return ESP_ERR_OTA_VALIDATE_FAILED;
+    esp_err_t err = esp_partition_read(session.partition, offset, &segment, sizeof(segment));
+    if (err != ESP_OK)
       return err;
-    }
-  }
-  ESP_LOGD(TAG, "write, size: %d", sz);
-  err = esp_ota_write( update_handle, (const void *)buf, sz);
-
-  return err;
-}
-
-esp_err_t ota_http_updater_stop(void){
-  esp_err_t err = esp_ota_end(update_handle);
-  if (err != ESP_OK) {
-      if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
-          ESP_LOGE(TAG, "Image validation failed, image is corrupted");
+    offset += sizeof(segment);
+    if (segment.data_len > session.expected - offset)
+      return ESP_ERR_OTA_VALIDATE_FAILED;
+    /* SDK v3.4 Make images start with flash.text and put the descriptor
+     * at the start of flash.rodata, usually the second image segment. */
+    if (i < 2 && descriptor_offset == 0 && segment.data_len >= sizeof(uint32_t))
+    {
+      uint32_t magic;
+      err = esp_partition_read(session.partition, offset, &magic, sizeof(magic));
+      if (err != ESP_OK)
+        return err;
+      if (magic == ESP_APP_DESC_MAGIC_WORD)
+      {
+        if (segment.data_len < sizeof(esp_app_desc_t))
+          return ESP_ERR_OTA_VALIDATE_FAILED;
+        descriptor_offset = offset;
       }
-      ESP_LOGE(TAG, "esp_ota_end failed (%s)!", esp_err_to_name(err));
-  }
-  else{
-    err = esp_ota_set_boot_partition(update_partition);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_ota_set_boot_partition failed (%s)!", esp_err_to_name(err));
     }
+    offset += segment.data_len;
   }
+  /* ESP8266 image checksum occupies the last byte of a padded 16-byte block. */
+  size_t tail = 16U - (offset & 15U);
+#if defined(CONFIG_APP_UPDATE_CHECK_APP_HASH) && CONFIG_APP_UPDATE_CHECK_APP_HASH
+  tail += 32U;
+#endif
+  if (tail > session.expected - offset || descriptor_offset == 0)
+    return ESP_ERR_OTA_VALIDATE_FAILED;
 
+  esp_app_desc_t desc;
+  esp_err_t err = esp_partition_read(session.partition, descriptor_offset, &desc, sizeof(desc));
+  if (err != ESP_OK)
+    return err;
+  if (!matches_project(&desc))
+    return ESP_ERR_OTA_VALIDATE_FAILED;
+  ESP_LOGI(TAG, "Accepted project %.*s, version %.*s",
+           (int)sizeof(desc.project_name), desc.project_name,
+           (int)sizeof(desc.version), desc.version);
+  return ESP_OK;
+}
+
+esp_err_t ota_http_updater_finish(void)
+{
+  if (!owns_session())
+    return ESP_ERR_INVALID_STATE;
+  if (!session.handle_open || session.received != session.expected)
+    return fail_session(ESP_ERR_INVALID_SIZE);
+  esp_err_t err = check_image_extent();
+  if (err != ESP_OK)
+    return fail_session(err);
+  err = esp_ota_end(session.handle);
+  session.handle_open = false;
+  if (err != ESP_OK)
+    return fail_session(err);
+  if (!boot_matches_running())
+    return fail_session(ESP_ERR_INVALID_STATE);
+
+  err = esp_ota_set_boot_partition(session.partition);
+  if (err == ESP_OK && !same_partition(esp_ota_get_boot_partition(), session.partition))
+    err = ESP_ERR_INVALID_STATE;
+  /* Even an error may mean partially updated OTA metadata. No automatic
+   * reboot and no new OTA transaction until manual recovery/restart. */
+  release_session(true);
+  if (err != ESP_OK)
+    ESP_LOGE(TAG, "Boot selection not confirmed: %s; OTA locked", esp_err_to_name(err));
+  else
+    ESP_LOGI(TAG, "OTA boot selection confirmed");
   return err;
 }
 
+esp_err_t ota_http_updater_abort(void)
+{
+  if (!owns_session())
+    return ESP_ERR_INVALID_STATE;
+  discard_session();
+  return ESP_OK;
+}

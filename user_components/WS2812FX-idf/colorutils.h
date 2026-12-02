@@ -125,8 +125,8 @@ void fill_gradient( T* targetArray,
     saccum87 satdistance87;
     saccum87 valdistance87;
 
-    satdistance87 = (endcolor.sat - startcolor.sat) << 7;
-    valdistance87 = (endcolor.val - startcolor.val) << 7;
+    satdistance87 = (endcolor.sat - startcolor.sat) * 128;
+    valdistance87 = (endcolor.val - startcolor.val) * 128;
 
     uint8_t huedelta8 = endcolor.hue - startcolor.hue;
 
@@ -154,11 +154,11 @@ void fill_gradient( T* targetArray,
     }
 
     uint16_t pixeldistance = endpos - startpos;
-    int16_t divisor = pixeldistance ? pixeldistance : 1;
+    int32_t divisor = pixeldistance ? pixeldistance : 1;
 
-    saccum87 huedelta87 = huedistance87 / divisor;
-    saccum87 satdelta87 = satdistance87 / divisor;
-    saccum87 valdelta87 = valdistance87 / divisor;
+    int32_t huedelta87 = huedistance87 / divisor;
+    int32_t satdelta87 = satdistance87 / divisor;
+    int32_t valdelta87 = valdistance87 / divisor;
 
     huedelta87 *= 2;
     satdelta87 *= 2;
@@ -167,7 +167,7 @@ void fill_gradient( T* targetArray,
     accum88 hue88 = startcolor.hue << 8;
     accum88 sat88 = startcolor.sat << 8;
     accum88 val88 = startcolor.val << 8;
-    for( uint16_t i = startpos; i <= endpos; i++) {
+    for( uint32_t i = startpos; i <= endpos; i++) {
         targetArray[i] = CHSV( hue88 >> 8, sat88 >> 8, val88 >> 8);
         hue88 += huedelta87;
         sat88 += satdelta87;
@@ -316,13 +316,14 @@ void  nblend( CHSV* existing, CHSV* overlay, uint16_t count, fract8 amountOfOver
 //         eventually all the way to black; this is by design so that
 //         it can be used to (slowly) clear the LEDs to black.
 void blur1d( CRGB* leds, uint16_t numLeds, fract8 blur_amount);
+#if defined(WS2812FX_ENABLE_MATRIX_BLUR)
 void blur2d( CRGB* leds, uint8_t width, uint8_t height, fract8 blur_amount);
 
 // blurRows: perform a blur1d on every row of a rectangular matrix
 void blurRows( CRGB* leds, uint8_t width, uint8_t height, fract8 blur_amount);
 // blurColumns: perform a blur1d on each column of a rectangular matrix
 void blurColumns(CRGB* leds, uint8_t width, uint8_t height, fract8 blur_amount);
-
+#endif
 
 // CRGB HeatColor( uint8_t temperature)
 //

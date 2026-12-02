@@ -1,11 +1,4 @@
 /*
- * dns_server.h
- *
- *  Created on: Jul 1, 2021
- *      Author: exeland
- */
-
-/*
 Copyright (c) 2019 Tony Pottier
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

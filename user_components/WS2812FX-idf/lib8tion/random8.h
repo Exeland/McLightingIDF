@@ -1,5 +1,7 @@
 #ifndef __INC_LIB8TION_RANDOM_H
 #define __INC_LIB8TION_RANDOM_H
+
+#include "base.h"
 ///@ingroup lib8tion
 
 ///@defgroup Random Fast random number generators

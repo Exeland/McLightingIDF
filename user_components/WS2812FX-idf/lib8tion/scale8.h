@@ -1,6 +1,8 @@
 #ifndef __INC_LIB8TION_SCALE_H
 #define __INC_LIB8TION_SCALE_H
 
+#include "base.h"
+
 ///@ingroup lib8tion
 
 ///@defgroup Scaling Scaling functions

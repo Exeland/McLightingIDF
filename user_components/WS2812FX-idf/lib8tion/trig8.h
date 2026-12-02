@@ -1,6 +1,8 @@
 #ifndef __INC_LIB8TION_TRIG_H
 #define __INC_LIB8TION_TRIG_H
 
+#include "base.h"
+
 ///@ingroup lib8tion
 
 ///@defgroup Trig Fast trig functions

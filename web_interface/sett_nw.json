@@ -1,6 +1,6 @@
 {
-    "enbl": true,
-    "ssid": "Priborenergo_2.4",
-    "id": "1111111111",
-    "proto": "none"
+  "enbl": false,
+  "ssid": "",
+  "pswd": "",
+  "proto": "none"
 }

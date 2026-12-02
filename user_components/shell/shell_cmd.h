@@ -5,9 +5,18 @@
  *      Author: exeland
  */
 
-#ifndef _SHELL_CMD_H_
-#define _SHELL_CMD_H_
+#ifndef USER_COMPONENTS_SHELL_SHELL_CMD_H_
+#define USER_COMPONENTS_SHELL_SHELL_CMD_H_
+
+#include "shell.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 extern const shell_Command shell_local_commands[];
 
-#endif /* USER_COMPONENTS_SHELL_SHELL_CMD_H_ */
+#ifdef __cplusplus
+}
+#endif
+#endif

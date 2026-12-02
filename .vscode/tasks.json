@@ -1,0 +1,154 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "ESP8266: Build",
+            "type": "shell",
+            "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
+            "args": [
+                "all",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": [
+                        "/d",
+                        "/c"
+                    ]
+                }
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "ESP8266: Clean",
+            "type": "shell",
+            "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
+            "args": [
+                "clean",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": [
+                        "/d",
+                        "/c"
+                    ]
+                }
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "ESP8266: Menuconfig",
+            "type": "process",
+            "command": "${workspaceFolder}\\..\\esp8266\\tools\\msys32\\usr\\bin\\mintty.exe",
+            "args": [
+                "--size", "100,30",
+                "--hold", "error",
+                "--title", "ESP8266 Menuconfig",
+                "--exec", "/usr/bin/bash", "--noprofile", "--norc",
+                "${workspaceFolder}\\..\\esp8266\\scripts\\run.sh",
+                "menuconfig",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "MSYSTEM": "MINGW32",
+                    "IDF_TOOLS_PATH": "",
+                    "IDF_PYTHON_ENV_PATH": "",
+                    "IDF_TARGET": "",
+                    "PYTHONHOME": "",
+                    "PYTHONPATH": "",
+                    "PYTHONNOUSERSITE": "1",
+                    "BASH_ENV": "",
+                    "MAKEFLAGS": "",
+                    "MFLAGS": "",
+                    "LINES": "",
+                    "COLUMNS": ""
+                }
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "ESP8266: Flash",
+            "type": "shell",
+            "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
+            "args": [
+                "flash",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266",
+                "ESPPORT=${input:esp8266Port}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": [
+                        "/d",
+                        "/c"
+                    ]
+                }
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "ESP8266: Monitor",
+            "type": "shell",
+            "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
+            "args": [
+                "monitor",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266",
+                "ESPPORT=${input:esp8266Port}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": [
+                        "/d",
+                        "/c"
+                    ]
+                }
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "ESP8266: Flash + Monitor",
+            "type": "shell",
+            "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
+            "args": [
+                "flash",
+                "monitor",
+                "BUILD_DIR_BASE=$(CURDIR)/build-esp8266",
+                "ESPPORT=${input:esp8266Port}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": [
+                        "/d",
+                        "/c"
+                    ]
+                }
+            },
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "esp8266Port",
+            "type": "promptString",
+            "description": "ESP8266 COM port (for example, COM5)"
+        }
+    ]
+}

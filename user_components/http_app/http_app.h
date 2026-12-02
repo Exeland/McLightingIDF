@@ -48,7 +48,11 @@ extern "C" {
 #endif
 
 void http_app_start(bool lru_purge_enable, char* root_ip);
-void http_app_stop();
+void http_app_stop(void);
+
+/* Synchronous stop must not be called from the HTTP server task. */
+esp_err_t http_app_stop_sync(void);
+esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip);
 
 #ifdef __cplusplus
 }

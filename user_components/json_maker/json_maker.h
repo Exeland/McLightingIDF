@@ -5,23 +5,35 @@
  *      Author: exeland
  */
 
-#ifndef _JSON_MAKER_H_
-#define _JSON_MAKER_H_
+#ifndef JSON_MAKER_H_INCLUDED
+#define JSON_MAKER_H_INCLUDED
+
+#include <stdbool.h>
+#include "freertos/FreeRTOS.h"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-bool lock_json_buffer(TickType_t xTicksToWait);
-void unlock_json_buffer(void);
+  /* Task context only. Hold the lock until the response is sent. */
+  bool lock_json_buffer(TickType_t xTicksToWait);
+  void unlock_json_buffer(void);
 
-char *get_status_json_data(void);
-char *get_settings_json_data(void);
+  /* Getters require the current task to hold the lock. Return NULL on error.
+   * The result is valid until the next getter or unlock_json_buffer(). */
+  char *get_sett_auth_json_data(void);
+  char *get_sett_ap_json_data(void);
+  char *get_sett_nw_json_data(void);
+  char *get_sett_sys_json_data(void);
 
-void json_maker_init(void);
+  char *get_state_json_data(void);
+
+  /* Idempotent initialization; false if mutex creation fails. */
+  bool json_maker_init(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* USER_COMPONENTS_JSON_MAKER_JSON_MAKER_H_ */
+#endif /* USER_COMPONENTS_JSON_MAKERJSON_MAKER_H_INCLUDED */

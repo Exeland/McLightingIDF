@@ -3,7 +3,7 @@
  */
 
 // From ColorWavesWithPalettes by Mark Kriegsman: https://gist.github.com/kriegsman/8281905786e8b2632aeb
-// Unfortunaltely, these are stored in RAM!
+
 
 // Gradient palette "ib_jul01_gp", originally from
 // http://soliton.vm.uint8_tmark.co.uk/pub/cpt-city/ing/xmas/tn/ib_jul01.png.index.html
@@ -14,9 +14,10 @@
 #ifndef PalettesWLED_h
 #define PalettesWLED_h
 
-#define GRADIENT_PALETTE_COUNT 39
+#include <stddef.h>
+#include <stdint.h>
 
-const uint8_t ib_jul01_gp[] = {
+alignas(4) static const uint8_t ib_jul01_gp[] = {
     0, 194,  1,  1,
    94,   1, 29, 18,
   132,  57,131, 28,
@@ -27,7 +28,7 @@ const uint8_t ib_jul01_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t es_vintage_57_gp[] = {
+alignas(4) static const uint8_t es_vintage_57_gp[] = {
     0,   2,  1,  1,
    53,  18,  1,  0,
   104,  69, 29,  1,
@@ -40,7 +41,7 @@ const uint8_t es_vintage_57_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 32 uint8_ts of program space.
 
-const uint8_t es_vintage_01_gp[] = {
+alignas(4) static const uint8_t es_vintage_01_gp[] = {
     0,   4,  1,  1,
    51,  16,  0,  1,
    76,  97,104,  3,
@@ -56,7 +57,7 @@ const uint8_t es_vintage_01_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t es_rivendell_15_gp[] = {
+alignas(4) static const uint8_t es_rivendell_15_gp[] = {
     0,   1, 14,  5,
   101,  16, 36, 14,
   165,  56, 68, 30,
@@ -70,7 +71,7 @@ const uint8_t es_rivendell_15_gp[] = {
 // Size: 36 uint8_ts of program space.
 // Edited to be brighter
 
-const uint8_t rgi_15_gp[] = {
+alignas(4) static const uint8_t rgi_15_gp[] = {
     0,   4,  1, 70,
    31,  55,  1, 30,
    63, 255,  4,  7,
@@ -87,7 +88,7 @@ const uint8_t rgi_15_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 8 uint8_ts of program space.
 
-const uint8_t retro2_16_gp[] = {
+alignas(4) static const uint8_t retro2_16_gp[] = {
     0, 188,135,  1,
   255,  46,  7,  1};
 
@@ -97,7 +98,7 @@ const uint8_t retro2_16_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t Analogous_1_gp[] = {
+alignas(4) static const uint8_t Analogous_1_gp[] = {
     0,   3,  0,255,
    63,  23,  0,255,
   127,  67,  0,255,
@@ -110,7 +111,7 @@ const uint8_t Analogous_1_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t es_pinksplash_08_gp[] = {
+alignas(4) static const uint8_t es_pinksplash_08_gp[] = {
     0, 126, 11,255,
   127, 197,  1, 22,
   175, 210,157,172,
@@ -123,7 +124,7 @@ const uint8_t es_pinksplash_08_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 16 uint8_ts of program space.
 
-const uint8_t es_ocean_breeze_036_gp[] = {
+alignas(4) static const uint8_t es_ocean_breeze_036_gp[] = {
     0,   1,  6,  7,
    89,   1, 99,111,
   153, 144,209,255,
@@ -135,7 +136,7 @@ const uint8_t es_ocean_breeze_036_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 88 uint8_ts of program space.
 
-const uint8_t departure_gp[] = {
+alignas(4) static const uint8_t departure_gp[] = {
     0,   8,  3,  0,
    42,  23,  7,  0,
    63,  75, 38,  6,
@@ -155,7 +156,7 @@ const uint8_t departure_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 36 uint8_ts of program space.
 
-const uint8_t es_landscape_64_gp[] = {
+alignas(4) static const uint8_t es_landscape_64_gp[] = {
     0,   0,  0,  0,
    37,   2, 25,  1,
    76,  15,115,  5,
@@ -172,7 +173,7 @@ const uint8_t es_landscape_64_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 24 uint8_ts of program space.
 
-const uint8_t es_landscape_33_gp[] = {
+alignas(4) static const uint8_t es_landscape_33_gp[] = {
     0,   1,  5,  0,
    19,  32, 23,  1,
    38, 161, 55,  1,
@@ -186,7 +187,7 @@ const uint8_t es_landscape_33_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t rainbowsherbet_gp[] = {
+alignas(4) static const uint8_t rainbowsherbet_gp[] = {
     0, 255, 33,  4,
    43, 255, 68, 25,
    86, 255,  7, 25,
@@ -201,7 +202,7 @@ const uint8_t rainbowsherbet_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 24 uint8_ts of program space.
 
-const uint8_t gr65_hult_gp[] = {
+alignas(4) static const uint8_t gr65_hult_gp[] = {
     0, 247,176,247,
    48, 255,136,255,
    89, 220, 29,226,
@@ -215,7 +216,7 @@ const uint8_t gr65_hult_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 32 uint8_ts of program space.
 
-const uint8_t gr64_hult_gp[] = {
+alignas(4) static const uint8_t gr64_hult_gp[] = {
     0,   1,124,109,
    66,   1, 93, 79,
   104,  52, 65,  1,
@@ -231,7 +232,7 @@ const uint8_t gr64_hult_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t GMT_drywet_gp[] = {
+alignas(4) static const uint8_t GMT_drywet_gp[] = {
     0,  47, 30,  2,
    42, 213,147, 24,
    84, 103,219, 52,
@@ -246,7 +247,7 @@ const uint8_t GMT_drywet_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 24 uint8_ts of program space.
 
-const uint8_t ib15_gp[] = {
+alignas(4) static const uint8_t ib15_gp[] = {
     0, 113, 91,147,
    72, 157, 88, 78,
    89, 208, 85, 33,
@@ -260,7 +261,7 @@ const uint8_t ib15_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t Tertiary_01_gp[] = {
+alignas(4) static const uint8_t Tertiary_01_gp[] = {
     0,   0,  1,255,
    63,   3, 68, 45,
   127,  23,255,  0,
@@ -273,7 +274,7 @@ const uint8_t Tertiary_01_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 52 uint8_ts of program space.
 
-const uint8_t lava_gp[] = {
+alignas(4) static const uint8_t lava_gp[] = {
     0,   0,  0,  0,
    46,  18,  0,  0,
    96, 113,  0,  0,
@@ -294,7 +295,7 @@ const uint8_t lava_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t fierce_ice_gp[] = {
+alignas(4) static const uint8_t fierce_ice_gp[] = {
     0,   0,  0,  0,
    59,   0,  9, 45,
   119,   0, 38,255,
@@ -309,7 +310,7 @@ const uint8_t fierce_ice_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 44 uint8_ts of program space.
 
-const uint8_t Colorfull_gp[] = {
+alignas(4) static const uint8_t Colorfull_gp[] = {
     0,  10, 85,  5,
    25,  29,109, 18,
    60,  59,138, 42,
@@ -328,7 +329,7 @@ const uint8_t Colorfull_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 44 uint8_ts of program space.
 
-const uint8_t Pink_Purple_gp[] = {
+alignas(4) static const uint8_t Pink_Purple_gp[] = {
     0,  19,  2, 39,
    25,  26,  4, 45,
    51,  33,  6, 52,
@@ -347,7 +348,7 @@ const uint8_t Pink_Purple_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t Sunset_Real_gp[] = {
+alignas(4) static const uint8_t Sunset_Real_gp[] = {
     0, 120,  0,  0,
    22, 179, 22,  0,
    51, 255,104,  0,
@@ -362,7 +363,7 @@ const uint8_t Sunset_Real_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 44 uint8_ts of program space.
 
-const uint8_t Sunset_Yellow_gp[] = {
+alignas(4) static const uint8_t Sunset_Yellow_gp[] = {
     0,  10, 62,123,
    36,  56,130,103,
    87, 153,225, 85,
@@ -381,7 +382,7 @@ const uint8_t Sunset_Yellow_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 60 uint8_ts of program space.
 
-const uint8_t Beech_gp[] = {
+alignas(4) static const uint8_t Beech_gp[] = {
     0, 255,252,214,
    12, 255,252,214,
    22, 255,252,214,
@@ -404,7 +405,7 @@ const uint8_t Beech_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 32 uint8_ts of program space.
 
-const uint8_t Another_Sunset_gp[] = {
+alignas(4) static const uint8_t Another_Sunset_gp[] = {
     0, 110, 49, 11,
    29,  55, 34, 10,
    68,  22, 22,  9,
@@ -423,7 +424,7 @@ const uint8_t Another_Sunset_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 52 uint8_ts of program space.
 
-const uint8_t es_autumn_19_gp[] = {
+alignas(4) static const uint8_t es_autumn_19_gp[] = {
     0,  26,  1,  1,
    51,  67,  4,  1,
    84, 118, 14,  1,
@@ -444,7 +445,7 @@ const uint8_t es_autumn_19_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t BlacK_Blue_Magenta_White_gp[] = {
+alignas(4) static const uint8_t BlacK_Blue_Magenta_White_gp[] = {
     0,   0,  0,  0,
    42,   0,  0, 45,
    84,   0,  0,255,
@@ -459,7 +460,7 @@ const uint8_t BlacK_Blue_Magenta_White_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t BlacK_Magenta_Red_gp[] = {
+alignas(4) static const uint8_t BlacK_Magenta_Red_gp[] = {
     0,   0,  0,  0,
    63,  42,  0, 45,
   127, 255,  0,255,
@@ -472,7 +473,7 @@ const uint8_t BlacK_Magenta_Red_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 28 uint8_ts of program space.
 
-const uint8_t BlacK_Red_Magenta_Yellow_gp[] = {
+alignas(4) static const uint8_t BlacK_Red_Magenta_Yellow_gp[] = {
     0,   0,  0,  0,
    42,  42,  0,  0,
    84, 255,  0,  0,
@@ -487,7 +488,7 @@ const uint8_t BlacK_Red_Magenta_Yellow_gp[] = {
 // converted for FastLED with gammas (2.6, 2.2, 2.5)
 // Size: 20 uint8_ts of program space.
 
-const uint8_t Blue_Cyan_Yellow_gp[] = {
+alignas(4) static const uint8_t Blue_Cyan_Yellow_gp[] = {
     0,   0,  0,255,
    63,   0, 55,255,
   127,   0,255,255,
@@ -497,7 +498,7 @@ const uint8_t Blue_Cyan_Yellow_gp[] = {
 
 //Custom palette by Aircoookie
 
-const uint8_t Orange_Teal_gp[] = {
+alignas(4) static const uint8_t Orange_Teal_gp[] = {
     0,   0,150, 92,
    55,   0,150, 92,
   200, 255, 72,  0,
@@ -505,7 +506,7 @@ const uint8_t Orange_Teal_gp[] = {
 
 //Custom palette by Aircoookie
 
-const uint8_t Tiamat_gp[] = {
+alignas(4) static const uint8_t Tiamat_gp[] = {
     0,   1,  2, 14, //gc
    33,   2,  5, 35, //gc from 47, 61,126
   100,  13,135, 92, //gc from 88,242,247
@@ -520,7 +521,7 @@ const uint8_t Tiamat_gp[] = {
   
 //Custom palette by Aircoookie
 
-const uint8_t April_Night_gp[] = {
+alignas(4) static const uint8_t April_Night_gp[] = {
     0,   1,  5, 45, //deep blue
    10,   1,  5, 45,
    25,   5,169,175, //light blue
@@ -539,7 +540,7 @@ const uint8_t April_Night_gp[] = {
   244,   1,  5, 45,
   255,   1,  5, 45};
 
-const uint8_t Orangery_gp[] = {
+alignas(4) static const uint8_t Orangery_gp[] = {
     0, 255, 95, 23,
    30, 255, 82,  0,
    60, 223, 13,  8,
@@ -551,7 +552,7 @@ const uint8_t Orangery_gp[] = {
   255, 213, 37,  4};
 
 //inspired by Mark Kriegsman https://gist.github.com/kriegsman/756ea6dcae8e30845b5a
-const uint8_t C9_gp[] = {
+alignas(4) static const uint8_t C9_gp[] = {
     0, 184,  4,  0, //red
    60, 184,  4,  0,
    65, 144, 44,  2, //amber
@@ -561,14 +562,14 @@ const uint8_t C9_gp[] = {
   195,   7,  7, 88, //blue
   255,   7,  7, 88};
 
-const uint8_t Sakura_gp[] = {
+alignas(4) static const uint8_t Sakura_gp[] = {
     0, 196, 19, 10,
    65, 255, 69, 45,
   130, 223, 45, 72,
   195, 255, 82,103,
   255, 223, 13, 17};
 
-const uint8_t Aurora_gp[] = {
+alignas(4) static const uint8_t Aurora_gp[] = {
     0,   1,  5, 45, //deep blue
    64,   0,200, 23,
   128,   0,255,  0, //green
@@ -576,7 +577,7 @@ const uint8_t Aurora_gp[] = {
   200,   0,135,  7,
   255,   1,  5, 45};//deep blue
 
-const uint8_t Atlantica_gp[] = {
+alignas(4) static const uint8_t Atlantica_gp[] = {
     0,   0, 28,112, //#001C70
    50,  32, 96,255, //#2060FF
   100,   0,243, 45,
@@ -589,46 +590,59 @@ const uint8_t Atlantica_gp[] = {
 // This will let us programmatically choose one based on
 // a number, rather than having to activate each explicitly
 // by name every time.
-const uint8_t* const gGradientPalettes[]  = {
-  Sunset_Real_gp,               //13-00 Sunset
-  es_rivendell_15_gp,           //14-01 Rivendell
-  es_ocean_breeze_036_gp,       //15-02 Breeze
-  rgi_15_gp,                    //16-03 Red & Blue
-  retro2_16_gp,                 //17-04 Yellowout
-  Analogous_1_gp,               //18-05 Analogous
-  es_pinksplash_08_gp,          //19-06 Splash
-  Sunset_Yellow_gp,             //20-07 Pastel
-  Another_Sunset_gp,            //21-08 Sunset2
-  Beech_gp,                     //22-09 Beech
-  es_vintage_01_gp,             //23-10 Vintage
-  departure_gp,                 //24-11 Departure
-  es_landscape_64_gp,           //25-12 Landscape
-  es_landscape_33_gp,           //26-13 Beach
-  rainbowsherbet_gp,            //27-14 Sherbet
-  gr65_hult_gp,                 //28-15 Hult
-  gr64_hult_gp,                 //29-16 Hult64
-  GMT_drywet_gp,                //30-17 Drywet
-  ib_jul01_gp,                  //31-18 Jul
-  es_vintage_57_gp,             //32-19 Grintage
-  ib15_gp,                      //33-20 Rewhi
-  Tertiary_01_gp,               //34-21 Tertiary
-  lava_gp,                      //35-22 Fire
-  fierce_ice_gp,                //36-23 Icefire
-  Colorfull_gp,                 //37-24 Cyane
-  Pink_Purple_gp,               //38-25 Light Pink
-  es_autumn_19_gp,              //39-26 Autumn
-  BlacK_Blue_Magenta_White_gp,  //40-27 Magenta
-  BlacK_Magenta_Red_gp,         //41-28 Magred
-  BlacK_Red_Magenta_Yellow_gp,  //42-29 Yelmag
-  Blue_Cyan_Yellow_gp,          //43-30 Yelblu
-  Orange_Teal_gp,               //44-31 Orange & Teal
-  Tiamat_gp,                    //45-32 Tiamat
-  April_Night_gp,               //46-33 April Night
-  Orangery_gp,                  //47-34 Orangery
-  C9_gp,                        //48-35 C9
-  Sakura_gp,                    //49-36 Sakura
-  Aurora_gp,                    //50-37 Aurora
-  Atlantica_gp,                 //51-38 Atlantica
+struct GradientPalette {
+  const uint8_t* bytes;
+  size_t size;
 };
+
+template <size_t N>
+constexpr GradientPalette gradientPalette(const uint8_t (&palette)[N]) {
+  static_assert(N >= 8 && N % 4 == 0, "Invalid gradient entry size");
+  return {palette, N};
+}
+
+static const GradientPalette gGradientPalettes[] = {
+  gradientPalette(Sunset_Real_gp),               //13-00 Sunset
+  gradientPalette(es_rivendell_15_gp),           //14-01 Rivendell
+  gradientPalette(es_ocean_breeze_036_gp),       //15-02 Breeze
+  gradientPalette(rgi_15_gp),                    //16-03 Red & Blue
+  gradientPalette(retro2_16_gp),                 //17-04 Yellowout
+  gradientPalette(Analogous_1_gp),               //18-05 Analogous
+  gradientPalette(es_pinksplash_08_gp),          //19-06 Splash
+  gradientPalette(Sunset_Yellow_gp),             //20-07 Pastel
+  gradientPalette(Another_Sunset_gp),            //21-08 Sunset2
+  gradientPalette(Beech_gp),                     //22-09 Beech
+  gradientPalette(es_vintage_01_gp),             //23-10 Vintage
+  gradientPalette(departure_gp),                 //24-11 Departure
+  gradientPalette(es_landscape_64_gp),           //25-12 Landscape
+  gradientPalette(es_landscape_33_gp),           //26-13 Beach
+  gradientPalette(rainbowsherbet_gp),            //27-14 Sherbet
+  gradientPalette(gr65_hult_gp),                 //28-15 Hult
+  gradientPalette(gr64_hult_gp),                 //29-16 Hult64
+  gradientPalette(GMT_drywet_gp),                //30-17 Drywet
+  gradientPalette(ib_jul01_gp),                  //31-18 Jul
+  gradientPalette(es_vintage_57_gp),             //32-19 Grintage
+  gradientPalette(ib15_gp),                      //33-20 Rewhi
+  gradientPalette(Tertiary_01_gp),               //34-21 Tertiary
+  gradientPalette(lava_gp),                      //35-22 Fire
+  gradientPalette(fierce_ice_gp),                //36-23 Icefire
+  gradientPalette(Colorfull_gp),                 //37-24 Cyane
+  gradientPalette(Pink_Purple_gp),               //38-25 Light Pink
+  gradientPalette(es_autumn_19_gp),              //39-26 Autumn
+  gradientPalette(BlacK_Blue_Magenta_White_gp),  //40-27 Magenta
+  gradientPalette(BlacK_Magenta_Red_gp),         //41-28 Magred
+  gradientPalette(BlacK_Red_Magenta_Yellow_gp),  //42-29 Yelmag
+  gradientPalette(Blue_Cyan_Yellow_gp),          //43-30 Yelblu
+  gradientPalette(Orange_Teal_gp),               //44-31 Orange & Teal
+  gradientPalette(Tiamat_gp),                    //45-32 Tiamat
+  gradientPalette(April_Night_gp),               //46-33 April Night
+  gradientPalette(Orangery_gp),                  //47-34 Orangery
+  gradientPalette(C9_gp),                        //48-35 C9
+  gradientPalette(Sakura_gp),                    //49-36 Sakura
+  gradientPalette(Aurora_gp),                    //50-37 Aurora
+  gradientPalette(Atlantica_gp),                 //51-38 Atlantica
+};
+
+constexpr size_t GRADIENT_PALETTE_COUNT = sizeof(gGradientPalettes) / sizeof(gGradientPalettes[0]);
 
 #endif

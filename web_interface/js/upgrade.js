@@ -1,80 +1,62 @@
-function Mess(val){
-    _("sate_load").innerHTML = val;
+'use strict';
+let otaState = 'idle';
+function Mess(text) { _('sate_load').textContent = text; }
+function setOtaState(state) {
+    otaState = state;
+    const locked = !['idle','failed'].includes(state);
+    _('newfile').disabled = locked;
+    _('btn_upld').disabled = locked || !validFile(_('newfile').files[0]);
+    _('overlay').style.display = state === 'sending' || state === 'validating' ? 'block' : 'none';
 }
-
-function upload() {
-    let fileInput = _("newfile").files;
-
-    if (fileInput.length == 0) {
-        Mess("No file selected!");
-        _("progressBar").value = 0; //wil clear progress bar after successful upload
-    } else {
-        fileInput.disabled = true;
-        let file = fileInput[0];
-        let xhttp = new XMLHttpRequest();
-        xhttp.upload.addEventListener("progress", progressHandler, false);
-        xhttp.upload.addEventListener("load", completeHandler, false);
-        xhttp.upload.addEventListener("loadstart", startHandler, false);
-        xhttp.upload.addEventListener("error", errorHandler, false);
-        xhttp.upload.addEventListener("abort", abortHandler, false);
-        xhttp.open("POST", "run?cmd=ota", true);
-        xhttp.responseType = 'text';
-        xhttp.send(file);
-    }
-}
-function disableAll() {
-    _("overlay").style.display = "block";
-}
-
-function enableAll() {
-    _("overlay").style.display = "none";
-}
-
-function progressHandler(event) {
-    _("loaded_n_total").innerHTML = "Uploaded " + event.loaded + " bytes of " + event.total;
-    var percent = Math.round((event.loaded / event.total) * 100);
-    _("progressBar").value = percent;
-    Mess(percent + lang("proc_load")   );
-}
-
-function completeHandler(event) {
-    let xhttp = event.target;
-    let txt = xhttp.responseText === undefined ? "" : xhttp.responseText;
-    enableAll();
-    if (xhttp.status == 200) {
-        Mess(txt);
-        console.log(txt)
-    } else {
-        _("progressBar").value = 0;
-        _("loaded_n_total").innerHTML = "";
-        Mess(lang("error") + ": " + xhttp.sate_load + " \n" + txt);
-    }
-    setTimeout('redirect("/")', 5000)
-}
-
-function startHandler(event) {
-    disableAll();
-}
-
-function errorHandler(event) {
-    enableAll();
-    Mess( "Upload Failed");
-}
-
-function abortHandler(event) {
-    enableAll();
-    Mess("Upload Aborted")
-}
-
+function validFile(file) { return !!file && file.size > 0 && /\.bin$/i.test(file.name); }
 function file_change() {
-    var file = _("newfile").files[0];
-    if (file && file.name) {
-        _('sel_file').innerHTML = file.name;
-        _('btn_upld').disabled = false;
-        _("progressBar").value = 0; //wil clear progress bar after successful upload
-    } else {
-        _('btn_upld').disabled = true;
-    }
-    Mess("");
-    _("loaded_n_total").innerHTML = "";
+    if (!['idle','failed'].includes(otaState)) return;
+    const file = _('newfile').files[0];
+    _('sel_file').textContent = file ? file.name : lang('sel_file');
+    _('progressBar').value = 0; _('loaded_n_total').textContent = '';
+    Mess(file && !validFile(file) ? lang('invalid_firmware') : ''); setOtaState('idle');
 }
+async function waitForDevice() {
+    // A public language response confirms only HTTP availability, not image identity.
+    for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 6000 : 3000));
+        try {
+            const data = await apiGetJson('lang/default.lang');
+            if (!data || !['ru','en'].includes(data.lang)) continue;
+            Mess(lang('device_available')); showMessage('connected');
+            const link = _('ota_login'); link.hidden = false; return;
+        } catch (_) { /* bounded polling, no firmware retry */ }
+    }
+    Mess(lang('reconnect_failed')); _('ota_login').hidden = false;
+}
+function upload() {
+    if (!['idle','failed'].includes(otaState)) return;
+    const file = _('newfile').files[0];
+    if (!validFile(file)) { Mess(lang('invalid_firmware')); return; }
+    if (!confirm(lang('ota_confirm'))) return;
+    setOtaState('sending'); _('ota_login').hidden = true; _('progressBar').value = 0;
+    Mess(lang('uploading'));
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', commandUrl('ota'), true); xhr.timeout = 240000;
+    xhr.upload.onprogress = event => {
+        if (event.lengthComputable && event.total > 0) {
+            _('progressBar').value = Math.min(100, Math.round(100 * event.loaded / event.total));
+            _('loaded_n_total').textContent = event.loaded + ' / ' + event.total + ' B';
+        }
+    };
+    xhr.upload.onload = () => { if (otaState === 'sending') { _('progressBar').value = 100; setOtaState('validating'); Mess(lang('ota_validating')); } };
+    xhr.onload = () => {
+        const response = xhr.responseText.trim();
+        if (xhr.status === 200 && response === 'File uploaded successfully - reboot in 5s!') {
+            setOtaState('committed'); Mess(lang('ota_rebooting')); waitForDevice();
+        } else if (xhr.status === 200 && response === 'File uploaded successfully - manual reboot required!') {
+            setOtaState('committed'); Mess(lang('ota_manual_reboot')); _('ota_login').hidden = false;
+        } else {
+            // Even an HTTP error may be after a partial boot metadata update.
+            setOtaState('unknown'); Mess(lang('ota_failed') + ' (HTTP ' + xhr.status + '). ' + lang('ota_check_before_retry'));
+        }
+    };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = () => { setOtaState('unknown'); Mess(lang('ota_unknown')); };
+    try { xhr.send(file); } catch (_) { setOtaState('unknown'); Mess(lang('ota_unknown')); }
+}
+function load() { file_change(); }

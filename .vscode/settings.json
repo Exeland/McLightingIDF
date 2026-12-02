@@ -1,0 +1,37 @@
+{
+    "idf.enableStatusBar": false,
+    "VsCodeTaskButtons.showCounter": false,
+    "VsCodeTaskButtons.tasks": [
+        {
+            "label": "$(tools) ESP8266 Build",
+            "task": "ESP8266: Build",
+            "alignment": "left"
+        },
+        {
+            "label": "$(trash) Clean",
+            "task": "ESP8266: Clean",
+            "alignment": "left"
+        },
+        {
+            "label": "$(settings-gear) Menuconfig",
+            "task": "ESP8266: Menuconfig",
+            "alignment": "left"
+        },
+        {
+            "label": "$(zap) Flash",
+            "task": "ESP8266: Flash",
+            "alignment": "left"
+        },
+        {
+            "label": "$(terminal) Monitor",
+            "task": "ESP8266: Monitor",
+            "alignment": "left"
+        },
+        {
+            "label": "$(run-all) Flash + Monitor",
+            "task": "ESP8266: Flash + Monitor",
+            "alignment": "left"
+        }
+    ],
+    "idf.currentSetup": "D:\\esp\\v5.5.6\\esp-idf"
+}

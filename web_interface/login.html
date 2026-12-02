@@ -1,40 +1,17 @@
-<!Doctype html>
-<html>
-
+<!doctype html>
+<html lang="en">
 <head>
-	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, initial-scale=0.8, minimal-ui">
-	<meta name="theme-color" content="#36393E">
-
-	<meta name="description" content="McLighting">
-	<title>McLighting</title>
-
-	<link rel="stylesheet" type="text/css" href="style.css">
-	<script src="js/site.js"></script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#FAF8F5">
+    <meta name="description" content="McLighting">
+    <title>McLighting · Log in</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="js/site.js"></script>
 </head>
-
-<body onload="loadLang()">
-    <div class="container">
-        <div id="status"></div>
-        <h1 data-translate="login" class="header">login</h1>
-    </div>
-    <div class="container">
-        <div class="row">
-            <div class="col-8">
-                <input id="lgpsw" type="password" class="right" onKeydown="check_Entr(event, login)" placeholder="password" value="">
-            </div>
-            <div class="col-3">
-            </div>
-        </div>
-        <div class="row">
-            <div class="col-8">
-                <button class="right" onclick="show_pswd('lgpsw',this)" data-translate="show">show</button>
-            </div>
-            <div class="col-3">
-                <button class="left right" onclick="login()" data-translate="login">login</button>    
-            </div>
-        </div>
-    </div>
+<body onload="loadLang()" class="login-page">
+    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div></div></header>
+    <main class="container login-layout"><div class="login-intro"><p class="eyebrow">Exeland Labs / McLighting</p><p class="login-title" data-translate="login_intro">LED lighting control</p><p class="page-description" data-translate="login_description">Sign in to manage your device.</p></div><section class="panel login-panel"><h1 data-translate="login">Log in</h1><label for="lgpsw" data-translate="password">Password</label><div class="login-control"><input id="lgpsw" type="password" autocomplete="current-password" onkeydown="if(event.key === 'Enter') login()" placeholder="Password" value=""><button id="show_login_password" type="button" onclick="show_pswd('lgpsw',this)" data-translate="show">Show</button></div><button id="login_btn" type="button" onclick="login()" data-translate="login">Log in</button><div id="status" role="status" aria-live="polite"></div></section></main>
+    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
 </body>
-
 </html>
