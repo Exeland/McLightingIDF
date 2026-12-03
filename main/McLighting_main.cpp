@@ -19,6 +19,7 @@
 #include "../user_components/ota_http_updater/ota_http_updater.h"
 #include "definitions.h"
 #include "led_animator.h"
+#include "led_map.h"
 #if defined(GPIO_BUTTON_X)
 #include "../user_components/button/button.h"
 #endif
@@ -339,6 +340,10 @@ static bool setup_checked(void)
     if (!(reset ? settings_factory_reset() : settings_init())) {
         ESP_LOGE(TAG, "Settings unavailable after initialization or reset");
         return false;
+    }
+    const esp_err_t map_status = led_map_init();
+    if (map_status != ESP_OK) {
+        ESP_LOGW(TAG, "LED map unavailable: %d", (int)map_status);
     }
 #if defined(LEDRGB)
     if (reset) rgb_blink(COLOR_RED, 500, 3);
