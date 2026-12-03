@@ -16,6 +16,7 @@ extern "C" {
 #define LED_MAP_MAX_HEIGHT 256U
 #define LED_MAP_MAX_LEDS WS2812_MAX_LEDS
 #define LED_MAP_MASK_SIZE ((LED_MAP_MAX_LEDS + 7U) / 8U)
+#define LED_MAP_MIN_BLOB_SIZE (8U + 2U + 1U)
 #define LED_MAP_MAX_BLOB_SIZE (8U + 2U * LED_MAP_MAX_LEDS + LED_MAP_MASK_SIZE)
 
 typedef struct {
@@ -43,6 +44,9 @@ typedef struct {
     bool active;
     uint16_t count;
     uint16_t assigned;
+    uint16_t version;
+    uint16_t width;
+    uint16_t height;
 } led_map_info_t;
 
 /* Candidate and codec operations are independent of init. Callers own their

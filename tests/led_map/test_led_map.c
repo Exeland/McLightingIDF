@@ -542,6 +542,9 @@ static void test_load(const char *scenario)
 static void check_loaded(void)
 {
     check_info(LED_MAP_KEY_PRESENT, true, 3, 2);
+    led_map_info_t info;
+    assert(led_map_get_info(&info) == ESP_OK);
+    assert(info.version == LED_MAP_VERSION && info.width == 256 && info.height == 2);
     led_position_t pos = {0, 0};
     assert(led_map_get_position(0, &pos) && pos.x == 255 && pos.y == 1);
     assert(!led_map_get_position(1, &pos) && pos.x == 255 && pos.y == 1);

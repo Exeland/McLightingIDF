@@ -18,6 +18,7 @@
 #include "esp_image_format.h"
 #include "esp_partition.h"
 #include "ota_http_updater.h"
+#include "../../main/led_animator.h"
 
 #define OTA_FIRST_SEGMENT_OFFSET (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t))
 #define OTA_HEADER_SIZE (OTA_FIRST_SEGMENT_OFFSET + sizeof(esp_app_desc_t))
@@ -43,6 +44,7 @@ static TaskHandle_t owner;
 /* Once activation is attempted, do not erase another slot until reboot,
  * even if the SDK returns an error (metadata may have changed). */
 static bool activation_locked;
+static bool animator_suspended;
 
 static bool owns_session(void)
 {
@@ -54,12 +56,15 @@ static bool owns_session(void)
   return result;
 }
 
-static void release_session(bool lock_activation)
+static void release_session(bool lock_activation, bool reboot_pending)
 {
   memset(&session, 0, sizeof(session));
   taskENTER_CRITICAL();
   if (lock_activation)
     activation_locked = true;
+  if (animator_suspended && !reboot_pending)
+    led_animator_suspend_output(false);
+  animator_suspended = false;
   owner = NULL;
   taskEXIT_CRITICAL();
 }
@@ -75,7 +80,7 @@ static void discard_session(void)
     if (err != ESP_OK)
       ESP_LOGD(TAG, "Discarded OTA handle: %s", esp_err_to_name(err));
   }
-  release_session(false);
+  release_session(false, false);
 }
 
 static esp_err_t fail_session(esp_err_t err)
@@ -162,6 +167,10 @@ esp_err_t ota_http_updater_start(size_t image_size)
     return fail_session(ESP_ERR_OTA_VALIDATE_FAILED);
   memcpy(session.project_name, running_desc.project_name, sizeof(session.project_name));
   session.expected = image_size;
+  taskENTER_CRITICAL();
+  led_animator_suspend_output(true);
+  animator_suspended = true;
+  taskEXIT_CRITICAL();
   ESP_LOGI(TAG, "Receiving %u bytes for slot at 0x%08lx",
            (unsigned)image_size, (unsigned long)session.partition->address);
   return ESP_OK;
@@ -341,7 +350,7 @@ esp_err_t ota_http_updater_finish(void)
     err = ESP_ERR_INVALID_STATE;
   /* Even an error may mean partially updated OTA metadata. No automatic
    * reboot and no new OTA transaction until manual recovery/restart. */
-  release_session(true);
+  release_session(true, err == ESP_OK);
   if (err != ESP_OK)
     ESP_LOGE(TAG, "Boot selection not confirmed: %s; OTA locked", esp_err_to_name(err));
   else

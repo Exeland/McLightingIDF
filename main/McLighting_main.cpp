@@ -372,6 +372,7 @@ void setup(void)
 
 extern "C" void app_reboot(void)
 {
+    led_animator_quiesce_output();
     /* Preserve network shutdown contract; caller must not be HTTP server task. */
     wifi_manager_destroy();
     esp_restart();

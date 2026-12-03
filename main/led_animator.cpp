@@ -7,6 +7,7 @@
 #include <new>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "ws2812.h"
 #include "ws2812_config.h"
@@ -48,6 +49,34 @@ static animator_state_t state = ANIM_STOPPED;
  * exclusively owned by the animator task after startup publication. */
 static t_settings_ledanim requested;
 static t_settings_ledanim animator_initial_applied;
+
+struct identify_request_t {
+    uint32_t id;
+    uint32_t generation;
+    uint32_t controls;
+    led_identify_command_t command;
+    uint16_t index;
+    uint8_t brightness;
+};
+
+/* The HTTP handler owns no memory used by the task. This mailbox, the
+ * completion semaphore and the published snapshot live until reboot. */
+static led_identify_info_t identify_info;
+static identify_request_t identify_request;
+static uint32_t identify_sequence;
+static uint32_t identify_generation;
+static uint32_t controls_revision;
+static TickType_t identify_since;
+static TickType_t identify_finished_at;
+static SemaphoreHandle_t identify_done;
+static bool identify_waiter;
+static bool output_suspended;
+static bool output_resume_pending;
+static bool output_in_flight;
+static bool output_faulted;
+static esp_err_t frame_result;
+static uint32_t frame_sequence;
+
 
 static TickType_t ms_ticks(uint32_t ms)
 {
@@ -94,7 +123,10 @@ static t_settings_ledanim request_snapshot(void)
 static void request_value(int t_settings_ledanim::*member, int value)
 {
     taskENTER_CRITICAL();
-    if (state == ANIM_RUNNING) requested.*member = value;
+    if (state == ANIM_RUNNING) {
+        requested.*member = value;
+        ++controls_revision;
+    }
     taskEXIT_CRITICAL();
 }
 
@@ -103,6 +135,31 @@ static void request_value(int t_settings_ledanim::*member, int value)
 void hal_setBrightness(uint8_t scale)
 {
     output_brightness = scale;
+}
+
+static bool begin_output(void)
+{
+    taskENTER_CRITICAL();
+    const bool allowed = !output_suspended;
+    if (allowed) output_in_flight = true;
+    taskEXIT_CRITICAL();
+    return allowed;
+}
+
+static void end_output(esp_err_t err)
+{
+    taskENTER_CRITICAL();
+    output_faulted = err != ESP_OK;
+    output_in_flight = false;
+    taskEXIT_CRITICAL();
+}
+
+static esp_err_t transmit_frame(void)
+{
+    if (!begin_output()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t err = ws2812_update(ws2812_pixel);
+    end_output(err);
+    return err;
 }
 
 void hal_show(void)
@@ -114,7 +171,8 @@ void hal_show(void)
         ws2812_pixel[i].color[color_index[1]] = animator_scale_channel(leds[i].g, brightness);
         ws2812_pixel[i].color[color_index[2]] = animator_scale_channel(leds[i].b, brightness);
     }
-    ws2812_update(ws2812_pixel);
+    frame_result = transmit_frame();
+    ++frame_sequence;
 }
 
 const char *led_animator_get_JSON_modes_names(void) { return ws2812fx_get_modes_json(true, nullptr); }
@@ -148,7 +206,8 @@ void led_animator_getcolor(int *r, int *g, int *b)
     if (b) *b = color & 0xFF;
 }
 
-static void apply_anim(const t_settings_ledanim &next, const t_settings_ledanim &old)
+static void apply_anim(const t_settings_ledanim &next, const t_settings_ledanim &old,
+                       bool show_static_frame)
 {
     if (next.mode != old.mode) ws2812fx.setMode(0, next.mode);
     if (next.color != old.color) ws2812fx.setColor(0, next.color);
@@ -158,8 +217,281 @@ static void apply_anim(const t_settings_ledanim &next, const t_settings_ledanim 
         output_brightness = user_brightness;
         ws2812fx.setBrightness(next.brght);
         /* Apply brightness to even a static frame. */
-        ws2812fx.show();
+        if (show_static_frame) ws2812fx.show();
     }
+}
+
+
+void led_animator_configuration_changed(void)
+{
+    taskENTER_CRITICAL();
+    ++controls_revision;
+    taskEXIT_CRITICAL();
+}
+
+void led_animator_suspend_output(bool suspend)
+{
+    taskENTER_CRITICAL();
+    if (output_suspended != suspend) {
+        output_suspended = suspend;
+        output_resume_pending = !suspend;
+        ++controls_revision;
+    }
+    taskEXIT_CRITICAL();
+}
+
+void led_animator_quiesce_output(void)
+{
+    led_animator_suspend_output(true);
+    for (;;) {
+        taskENTER_CRITICAL();
+        const bool busy = output_in_flight;
+        taskEXIT_CRITICAL();
+        if (!busy) return;
+        vTaskDelay(1);
+    }
+}
+
+bool led_animator_identify_info(led_identify_info_t *info)
+{
+    if (!info) return false;
+    taskENTER_CRITICAL();
+    const bool ready = state == ANIM_RUNNING;
+    if (ready) {
+        *info = identify_info;
+        const TickType_t elapsed = xTaskGetTickCount() - identify_since;
+        const TickType_t limit = ms_ticks(LED_IDENTIFY_TIMEOUT_MS);
+        if (info->mode != LED_IDENTIFY_NORMAL && elapsed < limit)
+            info->remaining_ms = (limit - elapsed) * portTICK_PERIOD_MS;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+led_identify_result_t led_animator_identify(led_identify_command_t command,
+                                            uint16_t index, uint8_t brightness,
+                                            uint32_t *id)
+{
+    if (!id) return LED_IDENTIFY_INVALID_ARGUMENT;
+    *id = 0;
+    taskENTER_CRITICAL();
+    if (state != ANIM_RUNNING || output_suspended || output_resume_pending || output_faulted ||
+        identify_info.pending_id || identify_waiter) {
+        taskEXIT_CRITICAL();
+        return LED_IDENTIFY_BUSY;
+    }
+    if (++identify_sequence == 0) ++identify_sequence;
+    *id = identify_sequence;
+    identify_request = {*id, identify_generation, controls_revision, command, index, brightness};
+    identify_info.pending_id = *id;
+    identify_waiter = true;
+    const TickType_t start = xTaskGetTickCount();
+    taskEXIT_CRITICAL();
+
+    const TickType_t limit = ms_ticks(LED_IDENTIFY_WAIT_MS);
+    for (;;) {
+        taskENTER_CRITICAL();
+        const TickType_t elapsed = xTaskGetTickCount() - start;
+        if (identify_info.last_id == *id || elapsed >= limit) {
+            const led_identify_result_t result = identify_info.last_id == *id &&
+                (TickType_t)(identify_finished_at - start) < limit
+                ? identify_info.last_result : LED_IDENTIFY_PENDING;
+            identify_waiter = false;
+            taskEXIT_CRITICAL();
+            return result;
+        }
+        taskEXIT_CRITICAL();
+        xSemaphoreTake(identify_done, limit - elapsed);
+    }
+}
+
+static void leave_identify_locked(bool valid)
+{
+    identify_info.mode = LED_IDENTIFY_NORMAL;
+    identify_info.index = -1;
+    identify_info.brightness = 0;
+    identify_info.output_valid = valid;
+    ++identify_generation;
+}
+
+static void leave_identify(void)
+{
+    taskENTER_CRITICAL();
+    leave_identify_locked(false);
+    taskEXIT_CRITICAL();
+}
+
+static bool suspended(void)
+{
+    taskENTER_CRITICAL();
+    const bool value = output_suspended;
+    taskEXIT_CRITICAL();
+    return value;
+}
+
+static void confirm_normal_frame(bool ok)
+{
+    taskENTER_CRITICAL();
+    identify_info.output_valid = ok;
+    taskEXIT_CRITICAL();
+}
+
+static bool restore_normal_frame(void)
+{
+    if (suspended()) return false;
+    const uint32_t previous = frame_sequence;
+    if (!user_brightness) {
+        hal_show();
+    } else {
+        /* trigger bypasses the effect interval; service still enforces the
+         * existing minimum inter-frame interval. */
+        ws2812fx.trigger();
+        const TickType_t started = xTaskGetTickCount();
+        do {
+            if (suspended()) return false;
+            ws2812fx.service();
+            if (frame_sequence != previous) break;
+            vTaskDelay(1);
+        } while ((TickType_t)(xTaskGetTickCount() - started) < ms_ticks(100));
+    }
+    return frame_sequence != previous && frame_result == ESP_OK;
+}
+
+static bool recover_normal_frame(void)
+{
+    if (!begin_output()) return false;
+    const esp_err_t err = ws2812_init(led_count);
+    end_output(err);
+    return err == ESP_OK && restore_normal_frame();
+}
+
+static uint8_t identify_brightness(uint8_t requested_brightness)
+{
+    const uint32_t limit = ws2812fx.ablMilliampsMax;
+    const uint32_t led_ma = ws2812fx.milliampsPerLed;
+    if (!limit || !led_ma) return requested_brightness;
+    /* Same current model as FX::show for one full-scale white LED. */
+    const uint32_t idle = WS2812FX_CONTROLLER_MA + (uint32_t)led_count;
+    const uint32_t available = limit > idle ? limit - idle : 0;
+    const uint32_t units_per_ma = 195075U / (led_ma == 255 ? 12U : led_ma);
+    const uint32_t allowed = available * units_per_ma / (3U * 255U);
+    return allowed < requested_brightness ? (uint8_t)allowed : requested_brightness;
+}
+
+static esp_err_t identify_frame(int index, uint8_t brightness)
+{
+    for (uint16_t i = 0; i < led_count; ++i) {
+        const uint8_t channel = i == index ? brightness : 0;
+        leds[i] = CRGB(channel, channel, channel);
+        ws2812_pixel[i].color[0] = channel;
+        ws2812_pixel[i].color[1] = channel;
+        ws2812_pixel[i].color[2] = channel;
+    }
+    return transmit_frame();
+}
+
+static bool still_current(const identify_request_t &request)
+{
+    taskENTER_CRITICAL();
+    const bool mode_command = request.command == LED_IDENTIFY_SELECT ||
+                              request.command == LED_IDENTIFY_BLACKOUT;
+    const bool current = !output_suspended && request.controls == controls_revision &&
+                          (!mode_command || request.generation == identify_generation);
+    taskEXIT_CRITICAL();
+    return current;
+}
+
+static bool identify_expired(void)
+{
+    return identify_info.mode != LED_IDENTIFY_NORMAL &&
+           (TickType_t)(xTaskGetTickCount() - identify_since) >= ms_ticks(LED_IDENTIFY_TIMEOUT_MS);
+}
+
+static void complete_identify_locked(uint32_t id, led_identify_result_t result)
+{
+    identify_info.pending_id = 0;
+    identify_info.last_id = id;
+    identify_info.last_result = result;
+    identify_finished_at = xTaskGetTickCount();
+}
+
+static void complete_identify(uint32_t id, led_identify_result_t result)
+{
+    taskENTER_CRITICAL();
+    const bool pending = identify_info.pending_id == id;
+    if (pending) complete_identify_locked(id, result);
+    taskEXIT_CRITICAL();
+    if (pending) xSemaphoreGive(identify_done);
+}
+
+static led_identify_result_t execute_identify(const identify_request_t &request, bool &restore)
+{
+    if (!still_current(request)) return LED_IDENTIFY_CANCELLED;
+    const bool active = identify_info.mode != LED_IDENTIFY_NORMAL;
+    if (active && identify_expired()) {
+        leave_identify();
+        restore = true;
+        return LED_IDENTIFY_CANCELLED;
+    }
+    if (request.command == LED_IDENTIFY_STOP) {
+        if (!active) return LED_IDENTIFY_OK;
+        /* Keep the last confirmed state visible while the normal frame is pending. */
+        const bool ok = restore_normal_frame();
+        const bool current = still_current(request);
+        const bool valid = current && (ok || recover_normal_frame());
+        const led_identify_result_t result = !current ? LED_IDENTIFY_CANCELLED :
+                                             ok ? LED_IDENTIFY_OK : LED_IDENTIFY_FAILED;
+        if (!current) restore = true;
+        taskENTER_CRITICAL();
+        leave_identify_locked(valid);
+        complete_identify_locked(request.id, result);
+        taskEXIT_CRITICAL();
+        xSemaphoreGive(identify_done);
+        return result;
+    }
+    if (request.command != LED_IDENTIFY_START && request.command != LED_IDENTIFY_SELECT &&
+        request.command != LED_IDENTIFY_BLACKOUT) return LED_IDENTIFY_INVALID_ARGUMENT;
+    if ((request.command == LED_IDENTIFY_START) == active) return LED_IDENTIFY_INVALID_STATE;
+    const bool selected = request.command == LED_IDENTIFY_SELECT;
+    if (selected && (request.index >= led_count || !request.brightness))
+        return LED_IDENTIFY_INVALID_ARGUMENT;
+
+    const int index = selected ? request.index : -1;
+    const uint8_t brightness = selected ? identify_brightness(request.brightness) : 0;
+    if (!still_current(request)) return LED_IDENTIFY_CANCELLED;
+    if (identify_expired()) {
+        leave_identify();
+        restore = true;
+        return LED_IDENTIFY_CANCELLED;
+    }
+    if (identify_frame(index, brightness) != ESP_OK) {
+        leave_identify();
+        if (suspended()) {
+            restore = true;
+            return LED_IDENTIFY_CANCELLED;
+        }
+        confirm_normal_frame(recover_normal_frame());
+        return LED_IDENTIFY_FAILED;
+    }
+    taskENTER_CRITICAL();
+    const bool current = !output_suspended && controls_revision == request.controls;
+    if (current) {
+        if (request.command == LED_IDENTIFY_START) ++identify_generation;
+        identify_info.mode = selected ? LED_IDENTIFY_SELECTED : LED_IDENTIFY_DARK;
+        identify_info.index = index;
+        identify_info.brightness = brightness;
+        identify_since = xTaskGetTickCount();
+        identify_info.output_valid = true;
+        complete_identify_locked(request.id, LED_IDENTIFY_OK);
+    }
+    taskEXIT_CRITICAL();
+    if (!current) {
+        leave_identify();
+        restore = true;
+        return LED_IDENTIFY_CANCELLED;
+    }
+    xSemaphoreGive(identify_done);
+    return LED_IDENTIFY_OK;
 }
 
 static void led_anim_task(void *arg)
@@ -182,17 +514,63 @@ static void led_anim_task(void *arg)
     TickType_t last_attempt = last_change;
     bool retry = false;
 
+    uint32_t handled_controls = 0;
+    bool restore = false;
     for (;;) {
-        const t_settings_ledanim next = request_snapshot();
-        TickType_t now = xTaskGetTickCount();
+        taskENTER_CRITICAL();
+        const t_settings_ledanim next = requested;
+        const uint32_t controls = controls_revision;
+        const bool blocked = output_suspended;
+        const bool resuming = output_resume_pending;
+        const identify_request_t command = identify_info.pending_id ? identify_request : identify_request_t{};
+        taskEXIT_CRITICAL();
+
+        if (controls != handled_controls) {
+            handled_controls = controls;
+            if (identify_info.mode != LED_IDENTIFY_NORMAL) {
+                leave_identify();
+                restore = true;
+            }
+        }
+        if (blocked) {
+            if (command.id) complete_identify(command.id, LED_IDENTIFY_CANCELLED);
+            vTaskDelay(1);
+            continue;
+        }
         if (!equal_anim(next, applied)) {
-            apply_anim(next, applied);
+            apply_anim(next, applied, !restore);
             applied = next;
             last_change = xTaskGetTickCount();
             dirty = true;
             retry = false;
         }
+        if (identify_expired()) {
+            leave_identify();
+            restore = true;
+        }
+        if (restore || resuming) {
+            confirm_normal_frame(restore_normal_frame());
+            restore = suspended();
+            if (resuming) {
+                taskENTER_CRITICAL();
+                if (!output_suspended && controls_revision == controls) output_resume_pending = false;
+                taskEXIT_CRITICAL();
+            }
+        }
+        if (command.id) {
+            complete_identify(command.id, execute_identify(command, restore));
+            // Give HTTP a chance to observe the result before ordinary work.
+            vTaskDelay(1);
+            continue;
+        }
+        if (identify_info.mode != LED_IDENTIFY_NORMAL || suspended()) {
+            vTaskDelay(1);
+            continue;
+        }
+        const uint32_t previous = frame_sequence;
         ws2812fx.service();
+        if (frame_sequence != previous) confirm_normal_frame(frame_result == ESP_OK);
+        TickType_t now;
         now = xTaskGetTickCount();
         if (dirty && (TickType_t)(now - last_change) >= ms_ticks(ANIM_SAVE_DELAY_MS) &&
             (!retry || (TickType_t)(now - last_attempt) >= ms_ticks(ANIM_SAVE_RETRY_MS))) {
@@ -236,10 +614,14 @@ bool led_animator_init_checked(void)
     led_count = (uint16_t)sett.leds.cnt;
     leds = new (std::nothrow) CRGB[led_count];
     ws2812_pixel = new (std::nothrow) ws2812_pixel_t[led_count];
-    const esp_err_t driver_status = leds && ws2812_pixel ? ws2812_init(led_count) : ESP_ERR_NO_MEM;
+    identify_done = xSemaphoreCreateBinary();
+    const esp_err_t driver_status = leds && ws2812_pixel && identify_done
+        ? ws2812_init(led_count) : ESP_ERR_NO_MEM;
     if (driver_status != ESP_OK ||
         xTaskCreate(led_anim_task, "led_anim_task", ANIM_TASK_STACK, NULL,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        if (identify_done) vSemaphoreDelete(identify_done);
+        identify_done = NULL;
         delete[] leds;
         delete[] ws2812_pixel;
         leds = NULL;
@@ -267,6 +649,9 @@ bool led_animator_init_checked(void)
     taskENTER_CRITICAL();
     requested = sett.leds_anim;
     animator_initial_applied = sett.leds_anim;
+    identify_info.device_count = led_count;
+    identify_info.index = -1;
+    identify_info.output_valid = frame_result == ESP_OK;
     state = ANIM_RUNNING;
     taskEXIT_CRITICAL();
     return true;

@@ -28,6 +28,7 @@
 #include "../shell/shell.h"
 #include "../settings/settings.h"
 #include "../ota_http_updater/ota_http_updater.h"
+#include "http_led_map.h"
 
 #include "http_app.h"
 
@@ -617,6 +618,15 @@ static esp_err_t http_server_delete_handler(httpd_req_t *req)
   return httpd_resp_send_404(req);
 }
 
+bool http_led_map_authorized(httpd_req_t *req)
+{
+  uint32_t ip;
+  if (http_get_client_ip(req, &ip) != ESP_OK || ip == 0 || http_session_owner() != ip)
+    return false;
+  http_session_refresh(ip);
+  return true;
+}
+
 static esp_err_t http_post_reject(httpd_req_t *req, bool unavailable)
 {
   esp_err_t err = unavailable ? httpd_resp_send_503(req) : httpd_resp_send_404(req);
@@ -845,6 +855,16 @@ static esp_err_t http_app_register_uri_routes(void)
     return err;
   }
 
+  for (i = 0; i < HTTP_LED_MAP_ROUTE_COUNT; ++i)
+  {
+    err = httpd_register_uri_handler(httpd_handle, &http_led_map_routes[i]);
+    if (err != ESP_OK)
+    {
+      ESP_LOGE(TAG, "Failed to register LED route '%s': %s",
+               http_led_map_routes[i].uri, esp_err_to_name(err));
+      return err;
+    }
+  }
   return ESP_OK;
 }
 
@@ -883,7 +903,8 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
       goto failed;
   }
   config.lru_purge_enable = lru_purge_enable;
-  config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) + 2;
+  config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) +
+                            2 + HTTP_LED_MAP_ROUTE_COUNT;
   err = httpd_start(&httpd_handle, &config);
   if (err != ESP_OK)
     goto failed;

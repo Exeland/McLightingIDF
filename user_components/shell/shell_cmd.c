@@ -111,7 +111,11 @@ static bool cmnd_set(int argc, char *argv[], char *out, size_t out_sz)
         if (strcmp(argv[0], entry->name) != 0) continue;
         char empty[] = "";
         if (argc == 1 && !entry->allow_omitted) return false;
-        return entry->setter(argc == 2 ? argv[1] : empty);
+        const bool ok = entry->setter(argc == 2 ? argv[1] : empty);
+        if (ok && (strcmp(entry->name, "sys.led_order") == 0 ||
+                   strcmp(entry->name, "sys.led_cnt") == 0))
+            led_animator_configuration_changed();
+        return ok;
     }
     return false;
 }
@@ -130,6 +134,7 @@ static bool cmnd_reset(int argc, char *argv[], char *out, size_t out_sz)
     (void)out_sz;
     if (argc != 0) return false;
     /* Preserve immediate reset semantics; HTTP delivery is not guaranteed. */
+    led_animator_quiesce_output();
     esp_restart();
     return true;
 }

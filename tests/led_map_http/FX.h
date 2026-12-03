@@ -1,0 +1,25 @@
+#ifndef LED_MAP_HTTP_TEST_FX_H
+#define LED_MAP_HTTP_TEST_FX_H
+#include <stdint.h>
+#define WS2812FX_CONTROLLER_MA 100U
+struct CRGB {
+    uint8_t r, g, b;
+    CRGB() = default;
+    CRGB(uint8_t red, uint8_t green, uint8_t blue): r(red), g(green), b(blue) {}
+    static const CRGB Black;
+};
+struct CRGBPalette16 {};
+using TProgmemPalette16 = int;
+struct WS2812FX {
+    uint16_t ablMilliampsMax = 2000;
+    uint8_t milliampsPerLed = 55;
+    void setMode(int, int) {}
+    void setColor(int, int) {}
+    void setSpeed(int, int) {}
+    void setBrightness(int) {}
+    void init(uint16_t, CRGB *, bool) {}
+    void show();
+    void service();
+    void trigger();
+};
+#endif

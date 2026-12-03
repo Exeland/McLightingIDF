@@ -8,7 +8,6 @@
 #include "app_storage.h"
 
 #define HEADER_SIZE 8U
-#define MIN_BLOB_SIZE 11U
 
 typedef struct {
     led_map_t map;
@@ -152,7 +151,7 @@ esp_err_t led_map_encode(const led_map_t *map, uint8_t *blob, size_t capacity, s
 
 static esp_err_t validate_blob(const uint8_t *blob, size_t length, uint16_t *total)
 {
-    if (length < MIN_BLOB_SIZE || length > LED_MAP_MAX_BLOB_SIZE) {
+    if (length < LED_MAP_MIN_BLOB_SIZE || length > LED_MAP_MAX_BLOB_SIZE) {
         return ESP_ERR_INVALID_SIZE;
     }
     uint16_t count = get_le16(blob + 2);
@@ -220,7 +219,11 @@ static led_map_state_t *lock_map(void)
 static void publish_blob(led_map_state_t *state, const uint8_t *blob, uint16_t total)
 {
     unpack_map(blob, &state->map);
-    state->info = (led_map_info_t){LED_MAP_KEY_PRESENT, true, state->map.count, total};
+    state->info = (led_map_info_t){
+        .key_state = LED_MAP_KEY_PRESENT, .active = true, .count = state->map.count,
+        .assigned = total, .version = state->map.version, .width = state->map.width,
+        .height = state->map.height,
+    };
 }
 
 /* Called with the storage lock held, before the state is published. */
@@ -229,7 +232,7 @@ static esp_err_t load_map(led_map_state_t *state)
     uint8_t *blob;
     size_t length;
     app_storage_key_state_t key_state;
-    esp_err_t err = app_storage_read_led_map(MIN_BLOB_SIZE, LED_MAP_MAX_BLOB_SIZE,
+    esp_err_t err = app_storage_read_led_map(LED_MAP_MIN_BLOB_SIZE, LED_MAP_MAX_BLOB_SIZE,
                                              &blob, &length, &key_state);
     if (key_state == APP_STORAGE_KEY_PRESENT) state->info.key_state = LED_MAP_KEY_PRESENT;
     if (key_state == APP_STORAGE_KEY_ABSENT) state->info.key_state = LED_MAP_KEY_ABSENT;
