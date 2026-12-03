@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#FAF8F5">
-    <meta name="description" content="McLighting">
     <title>McLighting · Modes</title>
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
@@ -12,17 +11,21 @@
     <script src="js/modes.js"></script>
 </head>
 <body data-page="modes" onload="loadLang()">
-    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
-    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="modes">Modes</span></p><h1 data-translate="modes">Modes</h1><p class="page-description" data-translate="modes_intro">Adjust the light and choose an effect.</p></div><div id="status" role="status" aria-live="polite"></div></div><div class="mode-layout">
-    <section class="panel control-panel" aria-labelledby="controls-title">
-        <h2 id="controls-title" data-translate="light_controls">Light controls</h2>
-        <div id="sliders"></div>
-    </section>
-    <section class="panel effects-panel" aria-labelledby="effects-title">
-        <div class="section-heading"><h2 id="effects-title" data-translate="effects">Effects</h2><span id="effect_count" class="count"></span></div>
-        <div id="modes" data-translate="loading">Loading…</div>
-    </section>
-</div></main>
-    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
+<div class="app">
+    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Lab"></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></header>
+    <main class="container">
+        <h1 class="sr-only" data-translate="modes">Modes</h1>
+        <div id="status" role="status" aria-live="polite"></div>
+        <section class="panel control-panel" aria-labelledby="controls-title">
+            <h2 class="sr-only" id="controls-title" data-translate="light_controls">Light controls</h2>
+            <div id="sliders"></div>
+        </section>
+        <section class="effects-panel" aria-labelledby="effects-title">
+            <div class="section-heading"><h2 id="effects-title" class="section-title" data-translate="effects">Effects</h2><span id="effect_count" class="count"></span></div>
+            <div id="modes" data-translate="loading">Loading…</div>
+        </section>
+    </main>
+    <footer class="site-footer"><span>© Exeland Labs</span><span id="logoutSlot"></span></footer>
+</div>
 </body>
 </html>

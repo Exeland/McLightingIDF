@@ -4,16 +4,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#FAF8F5">
-    <meta name="description" content="McLighting">
     <title>McLighting · Settings</title>
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
     <script src="js/settings.js"></script>
 </head>
 <body data-page="settings" onload="loadLang()">
-    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
-    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="settings">Settings</span></p><h1 data-translate="settings">Settings</h1><p class="page-description" data-translate="settings_intro">Configure network access and LED parameters.</p></div><div id="status" role="status" aria-live="polite"></div></div><div id="settingsList"></div>
-    <section class="panel settings-actions"><h2 data-translate="settings_actions">Configuration actions</h2><div id="sett_btns"></div><div id="settings_notice" role="status"></div></section></main>
-    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
+<div class="app">
+    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Lab"></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></header>
+    <main class="container">
+        <h1 class="sr-only" data-translate="settings">Settings</h1>
+        <div id="status" role="status" aria-live="polite"></div>
+        <div id="settingsList"></div>
+        <section class="settings-actions" aria-label="Configuration actions">
+            <div id="sett_btns"></div><div id="settings_notice" role="status" aria-live="polite"></div>
+        </section>
+    </main>
+    <footer class="site-footer"><span>© Exeland Labs</span><span id="logoutSlot"></span></footer>
+</div>
 </body>
 </html>

@@ -1,5 +1,6 @@
 'use strict';
 let otaState = 'idle';
+function setProgress(value) { _('progressBar').value = value; _('progress_value').value = value + '%'; }
 function Mess(text) { _('sate_load').textContent = text; }
 function setOtaState(state) {
     otaState = state;
@@ -13,7 +14,7 @@ function file_change() {
     if (!['idle','failed'].includes(otaState)) return;
     const file = _('newfile').files[0];
     _('sel_file').textContent = file ? file.name : lang('sel_file');
-    _('progressBar').value = 0; _('loaded_n_total').textContent = '';
+    setProgress(0); _('loaded_n_total').textContent = '';
     Mess(file && !validFile(file) ? lang('invalid_firmware') : ''); setOtaState('idle');
 }
 async function waitForDevice() {
@@ -34,17 +35,17 @@ function upload() {
     const file = _('newfile').files[0];
     if (!validFile(file)) { Mess(lang('invalid_firmware')); return; }
     if (!confirm(lang('ota_confirm'))) return;
-    setOtaState('sending'); _('ota_login').hidden = true; _('progressBar').value = 0;
+    setOtaState('sending'); _('ota_login').hidden = true; setProgress(0);
     Mess(lang('uploading'));
     const xhr = new XMLHttpRequest();
     xhr.open('POST', commandUrl('ota'), true); xhr.timeout = 240000;
     xhr.upload.onprogress = event => {
         if (event.lengthComputable && event.total > 0) {
-            _('progressBar').value = Math.min(100, Math.round(100 * event.loaded / event.total));
+            setProgress(Math.min(100, Math.round(100 * event.loaded / event.total)));
             _('loaded_n_total').textContent = event.loaded + ' / ' + event.total + ' B';
         }
     };
-    xhr.upload.onload = () => { if (otaState === 'sending') { _('progressBar').value = 100; setOtaState('validating'); Mess(lang('ota_validating')); } };
+    xhr.upload.onload = () => { if (otaState === 'sending') { setProgress(100); setOtaState('validating'); Mess(lang('ota_validating')); } };
     xhr.onload = () => {
         const response = xhr.responseText.trim();
         if (xhr.status === 200 && response === 'File uploaded successfully - reboot in 5s!') {

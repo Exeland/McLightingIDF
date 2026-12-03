@@ -52,10 +52,12 @@ function drawmenu() {
         if (document.body.dataset.page === key) a.setAttribute('aria-current', 'page');
         li.appendChild(a); list.appendChild(li);
     }
-    const li = element('li'), a = element('a', lang('logout'));
+    const a = element('a', lang('logout'));
     a.href = 'login.html';
     a.addEventListener('click', event => { event.preventDefault(); logout(); });
-    li.appendChild(a); list.appendChild(li); nav.appendChild(list); root.replaceChildren(nav);
+    nav.appendChild(list); root.replaceChildren(nav);
+    const slot = _('logoutSlot');
+    if (slot) slot.replaceChildren(a);
 }
 async function loadLang() {
     showMessage('loading');

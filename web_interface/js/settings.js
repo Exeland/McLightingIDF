@@ -52,7 +52,7 @@ function setBusy(value) { settingsBusy = value; updateButtons(); }
 function drawSettings() {
     const root = _('settingsList'); root.replaceChildren(); inputs.clear();
     for (const group of sections) {
-        const details = element('details', undefined, 'settings-section'); details.open = true;
+        const details = element('details', undefined, 'settings-section'); details.open = true; details.dataset.group = group;
         details.appendChild(element('summary', lang('setting_name_' + group)));
         for (const id of fieldIds[group]) {
             const row = element('div', undefined, 'setting-row'), label = element('label', settingLabel(group,id));
@@ -62,7 +62,7 @@ function drawSettings() {
                 const opts = id === 'lang' ? ['ru','en'] : orderOptions;
                 for (const option of opts) { const opt = element('option', lang('setting_name_' + group + '_' + id + '_' + option)); opt.value = option; input.appendChild(opt); }
                 input.value = draft[group][id];
-            } else if (id === 'enbl') { input.type = 'checkbox'; input.checked = draft[group][id]; }
+            } else if (id === 'enbl') { input.type = 'checkbox'; input.setAttribute('role','switch'); input.checked = draft[group][id]; }
             else {
                 input.type = id === 'pswd' ? 'password' : id === 'led_cnt' ? 'number' : 'text';
                 input.value = draft[group][id];
@@ -97,9 +97,10 @@ function drawButtons() {
     });
     root.appendChild(file);
     for (const [id,key,fn] of [
-        ['load_settings_file','load_from_file',() => file.click()],
-        ['reload_settings','update_from_dev',() => { if (!settingsReady || confirm(lang('reload_confirm'))) load().catch(() => {}); }],
-        ['export_settings','save_to_file',exportSettings], ['save_settings','save_to_dev',save], ['reset_device','reset',reset]
+        ['save_settings','save',save],
+        ['reload_settings','read_settings',() => { if (!settingsReady || confirm(lang('reload_confirm'))) load().catch(() => {}); }],
+        ['load_settings_file','import_settings_label',() => file.click()],
+        ['export_settings','export_settings_label',exportSettings], ['reset_device','reset',reset]
     ]) { const button = element('button', lang(key)); button.id = id; button.addEventListener('click',fn); root.appendChild(button); }
     updateButtons();
 }

@@ -4,20 +4,31 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#FAF8F5">
-    <meta name="description" content="McLighting">
     <title>McLighting · Firmware update</title>
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
     <script src="js/upgrade.js"></script>
 </head>
-<body data-page="about" onload="loadLang()">
-    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
-    <div id="overlay"></div><main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="upgrade">Firmware update</span></p><h1 data-translate="upgrade">Firmware update</h1><p class="page-description" data-translate="upgrade_intro">Select a firmware image and wait for device confirmation.</p></div><div id="status" role="status" aria-live="polite"></div></div><section class="panel ota-panel"><h2 data-translate="firmware_file">Firmware file</h2><div class="file-picker"><input onchange="file_change()" accept=".bin" id="newfile" type="file"><label id="sel_file" data-translate="sel_file" for="newfile" class="button">Select .bin file</label></div>
-    <progress id="progressBar" max="100" value="0" aria-label="Upload progress"></progress>
-    <div class="additional-info" aria-live="polite"><h4 id="sate_load"></h4><p id="loaded_n_total"></p></div>
-    <p class="ota-warning" data-translate="ota_power_warning">Keep the device powered during the update.</p>
-    <button id="btn_upld" data-translate="btn_upld" onclick="upload()" type="button" disabled>Update and reboot</button>
-    <a id="ota_login" href="login.html" hidden data-translate="login">Login</a></section></main>
-    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
+<body data-page="upgrade" onload="loadLang()">
+<div class="app">
+    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Lab"></span><span class="brand-product">McLighting</span></div></header>
+    <main class="container">
+        <div id="overlay"></div>
+        <a class="back" href="about.html"><span aria-hidden="true">←</span> <span data-translate="back_about">Back to information</span></a>
+        <h1 class="section-title" data-translate="upgrade">Firmware update</h1>
+        <p data-translate="upgrade_intro">Select a firmware image and wait for device confirmation.</p>
+        <div id="status" role="status" aria-live="polite"></div>
+        <section class="ota-panel">
+            <div class="file-picker"><input onchange="file_change()" accept=".bin" id="newfile" type="file"><label id="sel_file" data-translate="sel_file" for="newfile" class="button">Select .bin file</label></div>
+            <div class="progress-heading"><label for="progressBar" data-translate="upload_progress">Upload progress</label><output id="progress_value" for="progressBar">0%</output></div>
+            <progress id="progressBar" max="100" value="0"></progress>
+            <div class="additional-info" aria-live="polite"><h4 id="sate_load"></h4><p id="loaded_n_total"></p></div>
+            <p class="ota-warning" data-translate="ota_power_warning">Keep the device powered during the update.</p>
+            <button id="btn_upld" class="primary wide" data-translate="btn_upld" onclick="upload()" type="button" disabled>Update and reboot</button>
+            <a id="ota_login" href="login.html" hidden data-translate="login">Login</a>
+        </section>
+    </main>
+    <footer class="site-footer"><span>© Exeland Labs</span></footer>
+</div>
 </body>
 </html>

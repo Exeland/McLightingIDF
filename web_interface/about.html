@@ -4,14 +4,25 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#FAF8F5">
-    <meta name="description" content="McLighting">
     <title>McLighting · About</title>
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
 </head>
 <body data-page="about" onload="loadLang()">
-    <header class="site-header"><div class="header-inner"><div class="brand"><span class="brand-name">EXELAND <span>LABS</span></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></div></header>
-    <main class="container"><div class="page-heading"><div><p class="eyebrow">McLighting / <span data-translate="about">About</span></p><h1 data-translate="about">About</h1><p class="page-description" data-translate="about_intro">Information about the device software.</p></div><div id="status" role="status" aria-live="polite"></div></div><div class="about-layout"><section class="panel"><p class="eyebrow">Exeland Labs</p><h2>McLighting</h2><p data-translate="disclaimer"></p></section><section class="panel warm-panel"><h2 data-translate="upgrade">Firmware update</h2><p data-translate="upgrade_txt">Update device firmware:</p><a class="button" data-translate="upgrade" href="upgrade.html">Firmware update</a></section></div></main>
-    <footer class="site-footer"><div class="footer-inner"><span>Exeland Labs</span><span>McLighting</span></div></footer>
+<div class="app">
+    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Labs"></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></header>
+    <main class="container">
+        <h1 class="sr-only" data-translate="about">About</h1>
+        <div id="status" role="status" aria-live="polite"></div>
+        <section class="about-panel">
+            <div class="about-title"><span class="device-icon" aria-hidden="true"></span><div><h2>McLighting</h2><p class="muted" data-translate="device_description">Addressable LED controller</p></div></div>
+            <p data-translate="about_developer">Developed by Exeland Labs</p>
+            <p class="disclaimer">© 2022–2026 Exeland Labs<br><span data-translate="disclaimer">All rights reserved.</span></p>
+            <a class="button primary wide" data-translate="upgrade" href="upgrade.html">Firmware update</a>
+        </section>
+        <div class="brand-link"><a href="https://exeland.ru?utm_source=chatgpt.com" target="_blank" rel="noopener noreferrer">exeland.ru</a></div>
+    </main>
+    <footer class="site-footer"><span id="logoutSlot"></span></footer>
+</div>
 </body>
 </html>
