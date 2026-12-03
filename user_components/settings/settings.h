@@ -24,6 +24,9 @@ extern "C" {
 #define SETTINGS_LANG_EN (1)
 
 #define SETTINGS_PROTO_NONE (0)
+#define SETTINGS_LED_ORDER_COUNT 6
+#define SETTINGS_LANG_COUNT 2
+#define SETTINGS_PROTOCOL_COUNT 3
 
 /* Application limits: override with project configuration if needed. */
 #include "../WS2812FX-idf/ws2812fx_modes.h"
@@ -73,7 +76,7 @@ typedef struct
     char pswd[SETTINGS_AUTH_PW_SZ];
 } t_settings_auth;
 
-typedef struct
+typedef struct settings
 {
     int vers;
     bool nw_enable;

@@ -5,11 +5,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "nvs.h"
-#include "../settings/nvs_sync.h"
+#include "app_storage.h"
 
-#define MAP_NAMESPACE "LED_MAP"
-#define MAP_KEY "map"
 #define HEADER_SIZE 8U
 #define MIN_BLOB_SIZE 11U
 
@@ -204,7 +201,7 @@ esp_err_t led_map_decode(const uint8_t *blob, size_t length, led_map_t *map)
 }
 
 /* The state is published once and remains valid for the life of the firmware.
- * Storage writers take nvs_sync before taking the state mutex. */
+ * Storage writers take the storage lock before taking the state mutex. */
 static led_map_state_t *get_state(void)
 {
     taskENTER_CRITICAL();
@@ -226,50 +223,29 @@ static void publish_blob(led_map_state_t *state, const uint8_t *blob, uint16_t t
     state->info = (led_map_info_t){LED_MAP_KEY_PRESENT, true, state->map.count, total};
 }
 
-/* Called during init under nvs_sync, before the state is published. */
+/* Called with the storage lock held, before the state is published. */
 static esp_err_t load_map(led_map_state_t *state)
 {
-    nvs_handle handle;
-    esp_err_t err = nvs_open(MAP_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        state->info.key_state = LED_MAP_KEY_ABSENT;
-        return ESP_OK;
+    uint8_t *blob;
+    size_t length;
+    app_storage_key_state_t key_state;
+    esp_err_t err = app_storage_read_led_map(MIN_BLOB_SIZE, LED_MAP_MAX_BLOB_SIZE,
+                                             &blob, &length, &key_state);
+    if (key_state == APP_STORAGE_KEY_PRESENT) state->info.key_state = LED_MAP_KEY_PRESENT;
+    if (key_state == APP_STORAGE_KEY_ABSENT) state->info.key_state = LED_MAP_KEY_ABSENT;
+    if (err == ESP_OK && blob) {
+        uint16_t total;
+        err = validate_blob(blob, length, &total);
+        if (err == ESP_OK) publish_blob(state, blob, total);
+        free(blob);
     }
-    if (err != ESP_OK) return err;
-
-    size_t length = 0;
-    err = nvs_get_blob(handle, MAP_KEY, NULL, &length);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        state->info.key_state = LED_MAP_KEY_ABSENT;
-        err = ESP_OK;
-    } else if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
-        state->info.key_state = LED_MAP_KEY_PRESENT;
-    } else if (err == ESP_OK) {
-        state->info.key_state = LED_MAP_KEY_PRESENT;
-        if (length < MIN_BLOB_SIZE || length > LED_MAP_MAX_BLOB_SIZE) {
-            err = ESP_ERR_INVALID_SIZE;
-        } else {
-            uint8_t *blob = malloc(length);
-            if (!blob) {
-                err = ESP_ERR_NO_MEM;
-            } else {
-                err = nvs_get_blob(handle, MAP_KEY, blob, &length);
-                if (err == ESP_ERR_NVS_NOT_FOUND) state->info.key_state = LED_MAP_KEY_ABSENT;
-                uint16_t total;
-                if (err == ESP_OK) err = validate_blob(blob, length, &total);
-                if (err == ESP_OK) publish_blob(state, blob, total);
-                free(blob);
-            }
-        }
-    }
-    nvs_close(handle);
     return err;
 }
 
 esp_err_t led_map_init(void)
 {
     if (get_state()) return ESP_OK;
-    if (!nvs_sync_lock(portMAX_DELAY)) return ESP_ERR_INVALID_STATE;
+    if (!app_storage_lock()) return ESP_ERR_INVALID_STATE;
     esp_err_t err = ESP_OK;
     if (!get_state()) {
         led_map_state_t *state = calloc(1, sizeof(*state));
@@ -289,7 +265,7 @@ esp_err_t led_map_init(void)
             taskEXIT_CRITICAL();
         }
     }
-    nvs_sync_unlock();
+    app_storage_unlock();
     return err;
 }
 
@@ -319,58 +295,39 @@ esp_err_t led_map_save(const led_map_t *map)
     if (!state) return ESP_ERR_INVALID_STATE;
     esp_err_t err = led_map_validate(map);
     if (err != ESP_OK) return err;
-    if (!nvs_sync_lock(portMAX_DELAY)) return ESP_ERR_INVALID_STATE;
+    if (!app_storage_lock()) return ESP_ERR_INVALID_STATE;
 
     xSemaphoreTake(state->mutex, portMAX_DELAY);
     bool identical = matches_saved_map(state, map);
     xSemaphoreGive(state->mutex);
     if (identical) {
-        nvs_sync_unlock();
+        app_storage_unlock();
         return ESP_OK;
     }
 
     size_t length = blob_size(map->count);
     uint8_t *blob = malloc(length);
     if (!blob) {
-        nvs_sync_unlock();
+        app_storage_unlock();
         return ESP_ERR_NO_MEM;
     }
     uint16_t total = pack_map(map, blob);
-    nvs_handle handle;
-    err = nvs_open(MAP_NAMESPACE, NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-        err = nvs_set_blob(handle, MAP_KEY, blob, length);
-        if (err == ESP_OK) err = nvs_commit(handle);
-        nvs_close(handle);
-    }
+    err = app_storage_write_led_map(blob, length);
     xSemaphoreTake(state->mutex, portMAX_DELAY);
     if (err == ESP_OK) publish_blob(state, blob, total);
     else state->info.key_state = LED_MAP_KEY_UNKNOWN;
     xSemaphoreGive(state->mutex);
     free(blob);
-    nvs_sync_unlock();
+    app_storage_unlock();
     return err;
 }
 
 esp_err_t led_map_clear(void)
 {
     led_map_state_t *state = get_state();
-    if (!state || !nvs_sync_lock(portMAX_DELAY)) return ESP_ERR_INVALID_STATE;
+    if (!state || !app_storage_lock()) return ESP_ERR_INVALID_STATE;
 
-    /* A read-only probe avoids creating the namespace on a fresh device. */
-    nvs_handle handle;
-    esp_err_t err = nvs_open(MAP_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        err = ESP_OK;
-    } else if (err == ESP_OK) {
-        nvs_close(handle);
-        err = nvs_open(MAP_NAMESPACE, NVS_READWRITE, &handle);
-        if (err == ESP_OK) {
-            err = nvs_erase_key(handle, MAP_KEY);
-            if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(handle);
-            nvs_close(handle);
-        }
-    }
+    esp_err_t err = app_storage_clear_led_map();
     xSemaphoreTake(state->mutex, portMAX_DELAY);
     if (err == ESP_OK) {
         state->info = (led_map_info_t){.key_state = LED_MAP_KEY_ABSENT};
@@ -378,7 +335,7 @@ esp_err_t led_map_clear(void)
         state->info.key_state = LED_MAP_KEY_UNKNOWN;
     }
     xSemaphoreGive(state->mutex);
-    nvs_sync_unlock();
+    app_storage_unlock();
     return err;
 }
 

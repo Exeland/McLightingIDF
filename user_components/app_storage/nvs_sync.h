@@ -5,8 +5,8 @@
  *      Author: exeland
  */
 
-#ifndef WIFI_MANAGER_NVS_SYNC_H_INCLUDED
-#define WIFI_MANAGER_NVS_SYNC_H_INCLUDED
+#ifndef NVS_SYNC_H_INCLUDED
+#define NVS_SYNC_H_INCLUDED
 
 #include <stdbool.h>
 #include <freertos/FreeRTOS.h>
@@ -31,4 +31,4 @@ void nvs_sync_free(void);
 #ifdef __cplusplus
 }
 #endif
-#endif /* WIFI_MANAGER_NVS_SYNC_H_INCLUDED */
+#endif /* NVS_SYNC_H_INCLUDED */

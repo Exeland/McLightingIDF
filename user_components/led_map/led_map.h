@@ -58,7 +58,7 @@ esp_err_t led_map_encode(const led_map_t *map, uint8_t *blob, size_t capacity, s
 esp_err_t led_map_decode(const uint8_t *blob, size_t length, led_map_t *map);
 
 /* Active-map operations are for task context only. Storage operations must
- * be called without holding nvs_sync. Init follows NVS and nvs_sync setup.
+ * be called without holding the storage lock. Init follows storage setup.
  * The active state and its mutex are allocated once and live until reboot.
  * A load error is returned once, but save and clear remain available if
  * synchronization was initialized. Subsequent init calls return ESP_OK.

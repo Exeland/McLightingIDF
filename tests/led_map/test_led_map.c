@@ -5,9 +5,12 @@
 
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "app_storage.h"
 #include "led_map.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 #include "nvs_sync.h"
+#include "settings.h"
 
 /* Fixed v1 vector with width 256, one unassigned LED and two assignments. */
 static const uint8_t golden[] = {
@@ -27,6 +30,15 @@ static bool namespace_exists, fail_malloc, fail_calloc, fail_mutex, fail_sync;
 static esp_err_t open_error, size_error, read_error, set_error, erase_error, commit_error;
 static uint8_t saved[LED_MAP_MAX_BLOB_SIZE + 1U];
 static size_t saved_size;
+
+static struct {
+    bool present;
+    size_t size;
+    uint32_t scalar;
+    char blob[SETTINGS_PW_MAX_SZ];
+} settings_keys[23];
+static bool settings_namespace;
+static unsigned settings_writes, settings_erases, last_setting_key;
 
 enum pause_at { RUN, OPEN, WRITE, ERASE };
 static enum pause_at pause_at, waiting_at;
@@ -158,11 +170,38 @@ static void check_nvs(void)
     assert(holding_nvs && !holding_map && !in_critical);
 }
 
+esp_err_t nvs_flash_init(void)
+{
+    return ESP_OK;
+}
+
+esp_err_t nvs_sync_create(void)
+{
+    return ESP_OK;
+}
+
+static unsigned setting_key(const char *key)
+{
+    check_nvs();
+    assert(handles == 1 && key[0] == 's');
+    char *end;
+    unsigned long index = strtoul(key + 1, &end, 10);
+    assert(*end == '\0' && index > 0 && index < sizeof(settings_keys) / sizeof(*settings_keys));
+    return (unsigned)index;
+}
+
 esp_err_t nvs_open(const char *name, nvs_open_mode mode, nvs_handle *handle)
 {
     check_nvs();
-    assert(strcmp(name, "LED_MAP") == 0);
     assert(handles == 0);
+    if (strcmp(name, "SETT") == 0) {
+        if (mode == NVS_READONLY && !settings_namespace) return ESP_ERR_NVS_NOT_FOUND;
+        settings_namespace = true;
+        *handle = mode == NVS_READONLY ? 3 : 4;
+        ++handles;
+        return ESP_OK;
+    }
+    assert(strcmp(name, "LED_MAP") == 0);
     wait_at(OPEN);
     if (open_error) return open_error;
     if (mode == NVS_READONLY && !namespace_exists) return ESP_ERR_NVS_NOT_FOUND;
@@ -175,6 +214,15 @@ esp_err_t nvs_open(const char *name, nvs_open_mode mode, nvs_handle *handle)
 esp_err_t nvs_get_blob(nvs_handle handle, const char *key, void *out, size_t *length)
 {
     check_nvs();
+    if (handle == 3 || handle == 4) {
+        unsigned index = setting_key(key);
+        assert(index >= 3 && index <= 7 && out);
+        if (!settings_keys[index].present) return ESP_ERR_NVS_NOT_FOUND;
+        assert(*length >= settings_keys[index].size);
+        *length = settings_keys[index].size;
+        memcpy(out, settings_keys[index].blob, *length);
+        return ESP_OK;
+    }
     assert(handles == 1 && handle == 1 && strcmp(key, "map") == 0);
     ++reads;
     if (!out && size_error) return size_error;
@@ -194,6 +242,16 @@ esp_err_t nvs_get_blob(nvs_handle handle, const char *key, void *out, size_t *le
 esp_err_t nvs_set_blob(nvs_handle handle, const char *key, const void *value, size_t length)
 {
     check_nvs();
+    if (handle == 4) {
+        unsigned index = setting_key(key);
+        assert(index >= 3 && index <= 7 && length <= sizeof(settings_keys[index].blob));
+        memcpy(settings_keys[index].blob, value, length);
+        settings_keys[index].size = length;
+        settings_keys[index].present = true;
+        last_setting_key = index;
+        ++settings_writes;
+        return ESP_OK;
+    }
     assert(handles == 1 && handle == 2 && strcmp(key, "map") == 0);
     ++writes;
     wait_at(WRITE);
@@ -201,6 +259,35 @@ esp_err_t nvs_set_blob(nvs_handle handle, const char *key, const void *value, si
     assert(length <= sizeof(saved));
     memcpy(saved, value, length);
     saved_size = length;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_u32(nvs_handle handle, const char *key, uint32_t *value)
+{
+    unsigned index = setting_key(key);
+    assert((handle == 3 || handle == 4) && (index < 3 || index > 7));
+    if (!settings_keys[index].present) return ESP_ERR_NVS_NOT_FOUND;
+    *value = settings_keys[index].scalar;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_u32(nvs_handle handle, const char *key, uint32_t value)
+{
+    unsigned index = setting_key(key);
+    assert(handle == 4 && (index < 3 || index > 7));
+    settings_keys[index].scalar = value;
+    settings_keys[index].present = true;
+    last_setting_key = index;
+    ++settings_writes;
+    return ESP_OK;
+}
+
+esp_err_t nvs_erase_all(nvs_handle handle)
+{
+    check_nvs();
+    assert(handles == 1 && handle == 4);
+    memset(settings_keys, 0, sizeof(settings_keys));
+    ++settings_erases;
     return ESP_OK;
 }
 
@@ -219,7 +306,7 @@ esp_err_t nvs_erase_key(nvs_handle handle, const char *key)
 esp_err_t nvs_commit(nvs_handle handle)
 {
     check_nvs();
-    assert(handles == 1 && handle == 2);
+    assert(handles == 1 && (handle == 2 || handle == 4));
     ++commits;
     return commit_error;
 }
@@ -227,7 +314,7 @@ esp_err_t nvs_commit(nvs_handle handle)
 void nvs_close(nvs_handle handle)
 {
     check_nvs();
-    assert(handles == 1 && (handle == 1 || handle == 2));
+    assert(handles == 1 && handle >= 1 && handle <= 4);
     --handles;
 }
 
@@ -528,6 +615,49 @@ static void test_storage(void)
     assert(saved_size == 0);
 }
 
+static void test_settings_storage(void)
+{
+    seed();
+    assert(app_storage_init() == ESP_OK && app_storage_prepare() == ESP_OK);
+    assert(app_storage_lock());
+    t_settings result = default_set;
+    bool fresh = false;
+    assert(app_storage_read_settings(&result, &fresh) == ESP_ERR_NVS_NOT_FOUND && fresh);
+
+    t_settings custom = default_set;
+    custom.nw_enable = true;
+    custom.leds.cnt = 17;
+    memcpy(custom.ap.ssid, "custom", sizeof("custom"));
+    assert(app_storage_write_settings(&custom) == ESP_OK);
+    assert(settings_writes == 15 && last_setting_key == 1);
+    assert(settings_keys[1].scalar == 4 && settings_keys[2].scalar == 0xffff);
+    assert(settings_keys[4].size == SETTINGS_SSID_MAX_SZ);
+    assert(settings_keys[5].size == SETTINGS_PW_MAX_SZ);
+    assert(settings_keys[17].scalar == 17);
+    assert(app_storage_write_settings(&custom) == ESP_OK && settings_writes == 15);
+    assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
+    assert(result.nw_enable && result.leds.cnt == 17 && strcmp(result.ap.ssid, "custom") == 0);
+    settings_keys[2].scalar = 1;
+    assert(app_storage_read_settings(&result, &fresh) == ESP_OK && result.nw_enable);
+
+    settings_keys[1].scalar = 5;
+    assert(app_storage_read_settings(&result, &fresh) == ESP_ERR_INVALID_VERSION && !fresh);
+    assert(result.leds.cnt == 17);
+    assert(app_storage_write_settings(&custom) == ESP_ERR_INVALID_VERSION && settings_writes == 15);
+    assert(app_storage_reset_settings(&default_set) == ESP_OK);
+    assert(settings_erases == 1 && settings_writes == 30 && last_setting_key == 1);
+    assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
+    assert(result.leds.cnt == default_set.leds.cnt && !result.nw_enable);
+    app_storage_unlock();
+
+    assert(led_map_init() == ESP_OK);
+    check_loaded();
+    assert(led_map_clear() == ESP_OK);
+    assert(app_storage_lock());
+    assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
+    app_storage_unlock();
+}
+
 static void *writer(void *arg)
 {
     assert(led_map_save(arg) == ESP_OK);
@@ -623,6 +753,7 @@ int main(int argc, char **argv)
     const char *scenario = argv[1];
     if (strcmp(scenario, "codec") == 0) test_codec();
     else if (strcmp(scenario, "storage") == 0) test_storage();
+    else if (strcmp(scenario, "settings-storage") == 0) test_settings_storage();
     else if (strcmp(scenario, "concurrent") == 0) test_concurrent();
     else if (strcmp(scenario, "concurrent-init") == 0) test_concurrent_init();
     else if (strcmp(scenario, "sync-fail") == 0 || strcmp(scenario, "mutex-oom") == 0 ||

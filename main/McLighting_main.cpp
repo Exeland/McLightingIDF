@@ -11,7 +11,7 @@
 #include "esp_spi_flash.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "nvs_flash.h"
+#include "app_storage.h"
 #include "../user_components/settings/settings.h"
 #include "../user_components/json_maker/json_maker.h"
 #include "../user_components/wifi_manager/wifi_manager.h"
@@ -331,7 +331,7 @@ static bool setup_checked(void)
 #if defined(GPIO_BUTTON_X)
     reset = factory_reset_requested();
 #endif
-    const esp_err_t err = nvs_flash_init();
+    const esp_err_t err = app_storage_init();
     if (err != ESP_OK) {
         /* Do not silently erase the whole partition (other namespaces). */
         ESP_LOGE(TAG, "NVS init failed: %d; partition recovery required", (int)err);
