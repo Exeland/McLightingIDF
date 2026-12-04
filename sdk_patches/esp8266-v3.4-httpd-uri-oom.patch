@@ -1,0 +1,36 @@
+--- a/components/esp_http_server/src/httpd_uri.c
++++ b/components/esp_http_server/src/httpd_uri.c
+@@ -60,24 +60,25 @@
+
+     for (int i = 0; i < hd->config.max_uri_handlers; i++) {
+         if (hd->hd_calls[i] == NULL) {
+-            hd->hd_calls[i] = malloc(sizeof(httpd_uri_t));
+-            if (hd->hd_calls[i] == NULL) {
++            httpd_uri_t *route = malloc(sizeof(*route));
++            if (route == NULL) {
+                 /* Failed to allocate memory */
+                 return ESP_ERR_HTTPD_ALLOC_MEM;
+             }
+
+             /* Copy URI string */
+-            hd->hd_calls[i]->uri = strdup(uri_handler->uri);
+-            if (hd->hd_calls[i]->uri == NULL) {
++            route->uri = strdup(uri_handler->uri);
++            if (route->uri == NULL) {
+                 /* Failed to allocate memory */
+-                free(hd->hd_calls[i]);
++                free(route);
+                 return ESP_ERR_HTTPD_ALLOC_MEM;
+             }
+
+             /* Copy remaining members */
+-            hd->hd_calls[i]->method   = uri_handler->method;
+-            hd->hd_calls[i]->handler  = uri_handler->handler;
+-            hd->hd_calls[i]->user_ctx = uri_handler->user_ctx;
++            route->method   = uri_handler->method;
++            route->handler  = uri_handler->handler;
++            route->user_ctx = uri_handler->user_ctx;
++            hd->hd_calls[i] = route;
+             ESP_LOGD(TAG, LOG_FMT("[%d] installed %s"), i, uri_handler->uri);
+             return ESP_OK;
+         }
