@@ -17,6 +17,7 @@ void led_animator_getcolor(int *r, int *g, int *b) { *r = *g = *b = 0; }
 int led_animator_getmode(void) { return 0; }
 int led_animator_getspeed(void) { return 0; }
 int led_animator_getbrightness(void) { return 0; }
+bool led_animator_getpower(void) { return true; }
 
 typedef int esp_err_t;
 typedef struct { int status; } httpd_req_t;

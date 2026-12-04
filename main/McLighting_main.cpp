@@ -19,6 +19,8 @@
 #include "../user_components/ota_http_updater/ota_http_updater.h"
 #include "definitions.h"
 #include "led_animator.h"
+#include "../user_components/mqtt_control/mqtt_settings.h"
+#include "../user_components/mqtt_control/mqtt_service.h"
 #include "led_map.h"
 #if defined(GPIO_BUTTON_X)
 #include "../user_components/button/button.h"
@@ -341,6 +343,9 @@ static bool setup_checked(void)
         ESP_LOGE(TAG, "Settings unavailable after initialization or reset");
         return false;
     }
+    const bool mqtt_storage_ready = !reset || mqtt_settings_reset() == ESP_OK;
+    if (!mqtt_storage_ready)
+        ESP_LOGE(TAG, "Could not clear MQTT settings");
     const esp_err_t map_status = led_map_init();
     if (map_status != ESP_OK) {
         ESP_LOGW(TAG, "LED map unavailable: %d", (int)map_status);
@@ -361,6 +366,7 @@ static bool setup_checked(void)
         ESP_LOGE(TAG, "Button task creation failed");
     }
 #endif
+    if (mqtt_storage_ready) mqtt_service_init();
     wifi_manager_start();
     return true;
 }

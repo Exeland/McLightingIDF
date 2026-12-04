@@ -30,6 +30,24 @@ void led_animator_setmode(int mode);
 void led_animator_setcolor(int r, int g, int b);
 void led_animator_setbrightness(int br);
 void led_animator_setspeed(int sp);
+void led_animator_setpower(bool on);
+bool led_animator_getpower(void);
+
+enum {
+    LED_CONTROL_POWER = 1u << 0, LED_CONTROL_BRIGHTNESS = 1u << 1,
+    LED_CONTROL_COLOR = 1u << 2, LED_CONTROL_MODE = 1u << 3,
+    LED_CONTROL_SPEED = 1u << 4
+};
+typedef struct {
+    unsigned fields;
+    int mode, color, speed, brightness;
+    bool on;
+} led_control_t;
+/* A generation pointer, when supplied, is read under the same critical
+ * section as the mutation. Its writers must use that critical section. */
+bool led_animator_apply_control(const led_control_t *control,
+                                const uint32_t *generation, uint32_t expected);
+bool led_animator_applied_control(led_control_t *control);
 
 int led_animator_getmode(void);
 void led_animator_getcolor(int *r, int *g, int *b);

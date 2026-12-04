@@ -33,6 +33,7 @@
 #include "../http_app/http_app.h"
 #include "../dns_server/dns_server.h"
 #include "wifi_manager.h"
+#include "../mqtt_control/mqtt_service.h"
 
 /* Configuration */
 #define WM_QUEUE_LENGTH 8U
@@ -237,6 +238,9 @@ static esp_err_t event_handler(void *ctx, system_event_t *event)
   (void)ctx;
   if (event == NULL)
     return ESP_ERR_INVALID_ARG;
+
+  if (event->event_id == SYSTEM_EVENT_STA_LOST_IP || event->event_id == SYSTEM_EVENT_STA_DISCONNECTED)
+    mqtt_service_sta_lost();
 
   taskENTER_CRITICAL();
   if (accept_events)
@@ -654,6 +658,7 @@ static void wm_link_up(system_event_sta_got_ip_t *event)
   wm_stop_retry();
   wm_clear_requests();
   sta_ip = event->ip_info.ip.addr;
+  mqtt_service_sta_ready();
   sta_ip_dirty = !wm_try_update_sta_ip_string(sta_ip);
   xEventGroupSetBits(wifi_manager_event_group, WIFI_MANAGER_WIFI_CONNECTED_BIT);
   wm_mark_services();
@@ -1056,6 +1061,7 @@ void wifi_manager(void *pvParameters)
     {
       wm_process_pending();
       wm_process_deadlines();
+      mqtt_service_reconcile();
       if (xQueueReceive(wifi_manager_queue, &msg, wm_ticks(WM_POLL_MS)) == pdPASS)
       {
         if (wm_should_run())
@@ -1066,6 +1072,7 @@ void wifi_manager(void *pvParameters)
     }
 
     wm_set_lifecycle(WM_LIFE_STOPPING);
+    mqtt_service_sta_lost();
     while (!wm_stop_radio())
       vTaskDelay(wm_ticks(WM_SERVICE_RETRY_MS));
 

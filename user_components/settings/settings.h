@@ -69,6 +69,7 @@ typedef struct
     int color;
     int speed;
     int brght;
+    int power_off;
 } t_settings_ledanim;
 
 typedef struct

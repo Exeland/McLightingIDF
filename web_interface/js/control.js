@@ -19,7 +19,8 @@ async function drainCommands() {
     const [key, command] = pendingCommands.entries().next().value;
     pendingCommands.delete(key); sending = true; lastSent = Date.now();
     try {
-        await apiCommand(command);
+        if (key === 'power') await apiRequest('control.json', {method: 'POST', body: JSON.stringify({state: command})});
+        else await apiCommand(command);
         if (!controlError) showMessage('connected');
     } catch (_) {
         // Delivery can be ambiguous. Never retry a failed request automatically.
@@ -48,6 +49,12 @@ async function refreshValues(callback) {
         const state = validateState(await apiGetJson('state.json'));
         if (revision !== startRevision) return;
         devColor = state.color.slice(); devSpeed = state.speed; devBrghtns = state.brghtns; devmode = state.mode;
+        const power = _('lightPower');
+        if (power && (state.state === 'ON' || state.state === 'OFF')) {
+            power.checked = state.state === 'ON';
+            power.disabled = false;
+            power.onchange = () => queueCommand('power', power.checked ? 'ON' : 'OFF');
+        }
         if (callback) callback();
         // A successful read reconciles optimistic local state. Keep an earlier
         // delivery warning visible rather than silently reporting command success.

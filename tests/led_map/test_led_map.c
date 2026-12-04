@@ -36,7 +36,7 @@ static struct {
     size_t size;
     uint32_t scalar;
     char blob[SETTINGS_PW_MAX_SZ];
-} settings_keys[23];
+} settings_keys[24];
 static bool settings_namespace;
 static unsigned settings_writes, settings_erases, last_setting_key;
 
@@ -630,25 +630,30 @@ static void test_settings_storage(void)
     t_settings custom = default_set;
     custom.nw_enable = true;
     custom.leds.cnt = 17;
+    custom.leds_anim.power_off = 1;
     memcpy(custom.ap.ssid, "custom", sizeof("custom"));
     assert(app_storage_write_settings(&custom) == ESP_OK);
-    assert(settings_writes == 15 && last_setting_key == 1);
+    assert(settings_writes == 16 && last_setting_key == 1);
     assert(settings_keys[1].scalar == 4 && settings_keys[2].scalar == 0xffff);
     assert(settings_keys[4].size == SETTINGS_SSID_MAX_SZ);
     assert(settings_keys[5].size == SETTINGS_PW_MAX_SZ);
     assert(settings_keys[17].scalar == 17);
-    assert(app_storage_write_settings(&custom) == ESP_OK && settings_writes == 15);
+    assert(app_storage_write_settings(&custom) == ESP_OK && settings_writes == 16);
     assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
     assert(result.nw_enable && result.leds.cnt == 17 && strcmp(result.ap.ssid, "custom") == 0);
+    assert(result.leds_anim.power_off == 1);
+    settings_keys[23].present = false;
+    assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
+    assert(result.leds_anim.power_off == 0);
     settings_keys[2].scalar = 1;
     assert(app_storage_read_settings(&result, &fresh) == ESP_OK && result.nw_enable);
 
     settings_keys[1].scalar = 5;
     assert(app_storage_read_settings(&result, &fresh) == ESP_ERR_INVALID_VERSION && !fresh);
     assert(result.leds.cnt == 17);
-    assert(app_storage_write_settings(&custom) == ESP_ERR_INVALID_VERSION && settings_writes == 15);
+    assert(app_storage_write_settings(&custom) == ESP_ERR_INVALID_VERSION && settings_writes == 16);
     assert(app_storage_reset_settings(&default_set) == ESP_OK);
-    assert(settings_erases == 1 && settings_writes == 30 && last_setting_key == 1);
+    assert(settings_erases == 1 && settings_writes == 32 && last_setting_key == 1);
     assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
     assert(result.leds.cnt == default_set.leds.cnt && !result.nw_enable);
     app_storage_unlock();

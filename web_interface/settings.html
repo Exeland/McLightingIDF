@@ -16,6 +16,29 @@
         <h1 class="sr-only" data-translate="settings">Settings</h1>
         <div id="status" role="status" aria-live="polite"></div>
         <div id="settingsList"></div>
+        <details class="settings-section" id="mqttSection">
+            <summary>MQTT</summary>
+            <form id="mqttForm">
+                <label><input id="mqttEnabled" type="checkbox"><span data-translate="mqtt_enable">Enable MQTT</span></label>
+                <label><span data-translate="mqtt_profile">Profile</span>
+                    <select id="mqttProfile"><option value="custom" data-translate="mqtt_custom">Custom</option><option value="rocket">Рокет Хоум</option></select>
+                </label>
+                <div id="mqttCustom">
+                    <label><span data-translate="mqtt_host">Broker</span><input id="mqttHost" maxlength="253"></label>
+                    <label><span data-translate="mqtt_port">Port</span><input id="mqttPort" type="number" min="1" max="65535"></label>
+                    <label><span data-translate="mqtt_topic">Base topic</span><input id="mqttTopic" maxlength="128"></label>
+                </div>
+                <div id="mqttRocket" hidden>
+                    <p data-translate="mqtt_plaintext">Experimental. Credentials are sent without encryption.</p>
+                    <a href="https://rocket-home.ru/">Рокет Хоум</a> · <a href="https://rocket-home.ru/settings/radar/generic" data-translate="mqtt_radar">Radar</a>
+                </div>
+                <label><span data-translate="mqtt_username">Username</span><input id="mqttUsername" maxlength="128"></label>
+                <label><span data-translate="password">Password</span><input id="mqttPassword" type="password" maxlength="128" autocomplete="new-password"></label>
+                <label><input id="mqttClear" type="checkbox"><span data-translate="mqtt_clear">Clear saved password</span></label>
+                <button type="submit" data-translate="save">Save</button>
+                <p id="mqttStatus" role="status"></p>
+            </form>
+        </details>
         <section class="settings-actions" aria-label="Configuration actions">
             <div id="sett_btns"></div><div id="settings_notice" role="status" aria-live="polite"></div>
         </section>

@@ -18,6 +18,7 @@
 #include "esp_image_format.h"
 #include "esp_partition.h"
 #include "ota_http_updater.h"
+#include "../mqtt_control/mqtt_service.h"
 #include "../../main/led_animator.h"
 
 #define OTA_FIRST_SEGMENT_OFFSET (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t))
@@ -67,6 +68,7 @@ static void release_session(bool lock_activation, bool reboot_pending)
   animator_suspended = false;
   owner = NULL;
   taskEXIT_CRITICAL();
+  if (!reboot_pending) mqtt_service_pause(false);
 }
 
 /* SDK v3.4 has no esp_ota_abort(). esp_ota_end() frees the handle even
@@ -167,6 +169,7 @@ esp_err_t ota_http_updater_start(size_t image_size)
     return fail_session(ESP_ERR_OTA_VALIDATE_FAILED);
   memcpy(session.project_name, running_desc.project_name, sizeof(session.project_name));
   session.expected = image_size;
+  mqtt_service_pause(true);
   taskENTER_CRITICAL();
   led_animator_suspend_output(true);
   animator_suspended = true;

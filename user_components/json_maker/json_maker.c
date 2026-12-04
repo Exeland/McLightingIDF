@@ -216,9 +216,10 @@ char *get_state_json_data(void)
     int color[3];
     led_animator_getcolor(&color[0], &color[1], &color[2]);
     int n = snprintf(json_print_buff, sizeof(json_print_buff),
-                     "{\"mode\":%d,\"speed\":%d,\"brghtns\":%d,\"color\":[%d,%d,%d]}",
+                     "{\"mode\":%d,\"speed\":%d,\"brghtns\":%d,\"color\":[%d,%d,%d],\"state\":\"%s\"}",
                      led_animator_getmode(), led_animator_getspeed(),
-                     led_animator_getbrightness(), color[0], color[1], color[2]);
+                     led_animator_getbrightness(), color[0], color[1], color[2],
+                     led_animator_getpower() ? "ON" : "OFF");
     json_writer_t wr = {0, n < 0 || (size_t)n >= sizeof(json_print_buff)};
     return json_finish(&wr);
 }

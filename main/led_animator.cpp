@@ -44,11 +44,13 @@ static uint16_t led_count;
 static uint8_t color_index[3];
 static uint8_t output_brightness;
 static uint8_t user_brightness;
+static bool power_off;
 static animator_state_t state = ANIM_STOPPED;
 /* Only requested settings and state are shared. FX and output buffers are
  * exclusively owned by the animator task after startup publication. */
 static t_settings_ledanim requested;
 static t_settings_ledanim animator_initial_applied;
+static t_settings_ledanim published_applied;
 
 struct identify_request_t {
     uint32_t id;
@@ -87,7 +89,7 @@ static TickType_t ms_ticks(uint32_t ms)
 static bool equal_anim(const t_settings_ledanim &a, const t_settings_ledanim &b)
 {
     return a.mode == b.mode && a.color == b.color &&
-           a.speed == b.speed && a.brght == b.brght;
+           a.speed == b.speed && a.brght == b.brght && a.power_off == b.power_off;
 }
 
 static bool valid_mode(int value)
@@ -165,7 +167,7 @@ static esp_err_t transmit_frame(void)
 void hal_show(void)
 {
     if (!leds || !ws2812_pixel || !led_count) return;
-    const uint8_t brightness = user_brightness == 0 ? 0 : output_brightness;
+    const uint8_t brightness = power_off || user_brightness == 0 ? 0 : output_brightness;
     for (uint16_t i = 0; i < led_count; ++i) {
         ws2812_pixel[i].color[color_index[0]] = animator_scale_channel(leds[i].r, brightness);
         ws2812_pixel[i].color[color_index[1]] = animator_scale_channel(leds[i].g, brightness);
@@ -198,6 +200,53 @@ void led_animator_setspeed(int sp)
 int led_animator_getmode(void) { return request_snapshot().mode; }
 int led_animator_getbrightness(void) { return request_snapshot().brght; }
 int led_animator_getspeed(void) { return request_snapshot().speed; }
+bool led_animator_getpower(void) { return request_snapshot().power_off == 0; }
+
+bool led_animator_apply_control(const led_control_t *c, const uint32_t *generation,
+                                uint32_t expected)
+{
+    if (!c || !c->fields || (c->fields & ~31u) ||
+        ((c->fields & LED_CONTROL_MODE) && !valid_mode(c->mode)) ||
+        ((c->fields & LED_CONTROL_SPEED) && !valid_speed(c->speed)) ||
+        ((c->fields & LED_CONTROL_BRIGHTNESS) && !valid_brightness(c->brightness)) ||
+        ((c->fields & LED_CONTROL_COLOR) && (c->color < 0 || c->color > 0xffffff)))
+        return false;
+    taskENTER_CRITICAL();
+    const bool ready = state == ANIM_RUNNING && (!generation || *generation == expected);
+    if (ready) {
+        t_settings_ledanim next = requested;
+        if (c->fields & LED_CONTROL_MODE) next.mode = c->mode;
+        if (c->fields & LED_CONTROL_SPEED) next.speed = c->speed;
+        if (c->fields & LED_CONTROL_BRIGHTNESS) next.brght = c->brightness;
+        if (c->fields & LED_CONTROL_COLOR) next.color = c->color;
+        if (c->fields & LED_CONTROL_POWER) next.power_off = !c->on;
+        if (!equal_anim(next, requested)) {
+            requested = next;
+            ++controls_revision;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+void led_animator_setpower(bool on)
+{
+    led_control_t control{};
+    control.fields = LED_CONTROL_POWER;
+    control.on = on;
+    (void)led_animator_apply_control(&control, nullptr, 0);
+}
+
+bool led_animator_applied_control(led_control_t *control)
+{
+    if (!control) return false;
+    taskENTER_CRITICAL();
+    const bool ready = state == ANIM_RUNNING;
+    const t_settings_ledanim value = published_applied;
+    taskEXIT_CRITICAL();
+    if (ready) *control = {31u, value.mode, value.color, value.speed, value.brght, !value.power_off};
+    return ready;
+}
 void led_animator_getcolor(int *r, int *g, int *b)
 {
     const uint32_t color = (uint32_t)request_snapshot().color;
@@ -212,7 +261,8 @@ static void apply_anim(const t_settings_ledanim &next, const t_settings_ledanim 
     if (next.mode != old.mode) ws2812fx.setMode(0, next.mode);
     if (next.color != old.color) ws2812fx.setColor(0, next.color);
     if (next.speed != old.speed) ws2812fx.setSpeed(0, next.speed);
-    if (next.brght != old.brght) {
+    power_off = next.power_off != 0;
+    if (next.brght != old.brght || next.power_off != old.power_off) {
         user_brightness = (uint8_t)next.brght;
         output_brightness = user_brightness;
         ws2812fx.setBrightness(next.brght);
@@ -540,6 +590,9 @@ static void led_anim_task(void *arg)
         if (!equal_anim(next, applied)) {
             apply_anim(next, applied, !restore);
             applied = next;
+            taskENTER_CRITICAL();
+            published_applied = applied;
+            taskEXIT_CRITICAL();
             last_change = xTaskGetTickCount();
             dirty = true;
             retry = false;
@@ -638,6 +691,7 @@ bool led_animator_init_checked(void)
     }
     for (uint16_t i = 0; i < led_count; ++i) leds[i] = CRGB::Black;
     user_brightness = (uint8_t)sett.leds_anim.brght;
+    power_off = sett.leds_anim.power_off != 0;
     output_brightness = user_brightness;
     ws2812fx.init(led_count, leds, false);
     ws2812fx.setBrightness(sett.leds_anim.brght);
@@ -649,6 +703,7 @@ bool led_animator_init_checked(void)
     taskENTER_CRITICAL();
     requested = sett.leds_anim;
     animator_initial_applied = sett.leds_anim;
+    published_applied = sett.leds_anim;
     identify_info.device_count = led_count;
     identify_info.index = -1;
     identify_info.output_valid = frame_result == ESP_OK;

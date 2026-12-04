@@ -27,6 +27,9 @@
 #include "../wifi_manager/wifi_manager.h"
 #include "../shell/shell.h"
 #include "../settings/settings.h"
+#include "../mqtt_control/mqtt_control.h"
+#include "../mqtt_control/mqtt_service.h"
+#include "../mqtt_control/mqtt_settings.h"
 #include "../ota_http_updater/ota_http_updater.h"
 #include "http_led_map.h"
 
@@ -675,6 +678,185 @@ static esp_err_t http_server_post_handler(httpd_req_t *req)
   return http_post_reject(req, false);
 }
 
+static esp_err_t http_control_post(httpd_req_t *req)
+{
+  if (!http_led_map_authorized(req))
+    return http_post_reject(req, false);
+  char data[MQTT_CONTROL_MAX];
+  if (!req->content_len || req->content_len > sizeof(data))
+    return http_post_reject(req, false);
+  size_t used = 0;
+  const TickType_t started = xTaskGetTickCount();
+  while (used < req->content_len) {
+    size_t remaining = req->content_len - used;
+    int n = httpd_req_recv(req, data + used, remaining);
+    if (n <= 0 || (size_t)n > remaining ||
+        (TickType_t)(xTaskGetTickCount() - started) >= pdMS_TO_TICKS(5000))
+      return ESP_FAIL;
+    used += (size_t)n;
+  }
+  led_control_t control;
+  if (!mqtt_control_parse(data, used, &control) || control.fields != LED_CONTROL_POWER) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_send(req, NULL, 0);
+  }
+  if (!led_animator_apply_control(&control, NULL, 0))
+    return httpd_resp_send_503(req);
+  return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+}
+
+/* Bound the request before reading form data or allocating profile storage. */
+static bool mqtt_read_form(httpd_req_t *req, char *out)
+{
+  size_t used = 0;
+  const TickType_t start = xTaskGetTickCount();
+  while (used < req->content_len) {
+    size_t remaining = req->content_len - used;
+    int n = httpd_req_recv(req, out + used, remaining);
+    if (n <= 0 || (size_t)n > remaining ||
+        (TickType_t)(xTaskGetTickCount() - start) >= pdMS_TO_TICKS(5000)) return false;
+    used += (size_t)n;
+  }
+  if (memchr(out, '\0', used)) return false;
+  out[used] = '\0';
+  return true;
+}
+
+static bool mqtt_form_value(char *out, size_t capacity, const char *encoded)
+{
+  size_t written = 0;
+  while (*encoded) {
+    unsigned char ch = *encoded++;
+    if (ch == '%') {
+      if (!encoded[0] || !encoded[1]) return false;
+      int high = http_hex_digit(encoded[0]), low = http_hex_digit(encoded[1]);
+      if (high < 0 || low < 0) return false;
+      encoded += 2;
+      ch = (unsigned char)((high << 4) | low);
+    } else if (ch == '+') ch = ' ';
+    if (ch < 32 || ch == 127 || written + 1 >= capacity) return false;
+    out[written++] = ch;
+  }
+  out[written] = '\0';
+  return true;
+}
+
+static bool mqtt_form_parse(char *form, mqtt_settings_t *cfg)
+{
+  char *values[7] = {0};
+  const char *const keys[] = {"enabled", "profile", "host", "port", "base_topic", "username", "password"};
+  char *cursor = form;
+  while (cursor && *cursor) {
+    char *next = strchr(cursor, '&');
+    if (next) *next++ = '\0';
+    char *value = strchr(cursor, '=');
+    if (!value) return false;
+    *value++ = '\0';
+    unsigned slot = 0;
+    while (slot < ARRAY_SIZE(keys) && strcmp(cursor, keys[slot])) ++slot;
+    if (slot == ARRAY_SIZE(keys) || values[slot]) return false;
+    values[slot] = value;
+    cursor = next;
+  }
+  if (!values[0] || !values[1]) return false;
+  if (!strcmp(values[0], "true")) cfg->enabled = true;
+  else if (!strcmp(values[0], "false")) cfg->enabled = false;
+  else return false;
+  if (!strcmp(values[1], "custom")) cfg->profile = MQTT_PROFILE_CUSTOM;
+  else if (!strcmp(values[1], "rocket")) cfg->profile = MQTT_PROFILE_ROCKET;
+  else return false;
+  mqtt_credentials_t *cred = cfg->profile == MQTT_PROFILE_ROCKET ? &cfg->rocket : &cfg->custom;
+  if (values[5] && !mqtt_form_value(cred->username, sizeof(cred->username), values[5])) return false;
+  if (values[6] && !mqtt_form_value(cred->password, sizeof(cred->password), values[6])) return false;
+  if (cfg->profile == MQTT_PROFILE_ROCKET) return !values[2] && !values[3] && !values[4];
+  if (values[2] && !mqtt_form_value(cfg->host, sizeof(cfg->host), values[2])) return false;
+  if (values[4] && !mqtt_form_value(cfg->base_topic, sizeof(cfg->base_topic), values[4])) return false;
+  if (values[3]) {
+    unsigned port = 0;
+    for (const char *p = values[3]; *p; ++p) {
+      if (*p < '0' || *p > '9') return false;
+      port = port * 10 + (unsigned)(*p - '0');
+      if (port > 65535) return false;
+    }
+    if (!port) return false;
+    cfg->port = port;
+  }
+  return true;
+}
+
+static esp_err_t http_mqtt_post(httpd_req_t *req)
+{
+  if (!http_led_map_authorized(req) || !req->content_len || req->content_len > 2048)
+    return http_post_reject(req, false);
+  char *form = malloc(req->content_len + 1);
+  mqtt_settings_t *cfg = malloc(sizeof(*cfg));
+  esp_err_t response = ESP_FAIL;
+  if (form && cfg && mqtt_read_form(req, form)) {
+    esp_err_t err = mqtt_settings_read(cfg);
+    if (err == ESP_OK && !mqtt_form_parse(form, cfg)) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK) err = mqtt_settings_write(cfg);
+    if (err == ESP_OK) {
+      mqtt_service_configured(cfg->enabled);
+      response = httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+    } else if (err == ESP_ERR_INVALID_ARG) {
+      httpd_resp_set_status(req, "400 Bad Request");
+      response = httpd_resp_send(req, NULL, 0);
+    } else response = httpd_resp_send_503(req);
+  } else (void)httpd_resp_send_503(req);
+  free(cfg);
+  free(form);
+  return response;
+}
+
+static esp_err_t mqtt_send_string(httpd_req_t *req, const char *value)
+{
+  char encoded[514];
+  size_t n = 0;
+  encoded[n++] = '"';
+  while (*value) {
+    if (*value == '"' || *value == '\\') encoded[n++] = '\\';
+    encoded[n++] = *value++;
+  }
+  encoded[n++] = '"';
+  return httpd_resp_send_chunk(req, encoded, n);
+}
+
+static esp_err_t http_mqtt_get(httpd_req_t *req)
+{
+  if (!http_led_map_authorized(req)) return httpd_resp_send_404(req);
+  mqtt_settings_t *cfg = malloc(sizeof(*cfg));
+  if (!cfg) return httpd_resp_send_503(req);
+  if (mqtt_settings_read(cfg) != ESP_OK) { free(cfg); return httpd_resp_send_503(req); }
+  char query[40], profile[8], device[24] = "unknown";
+  bool rocket = cfg->profile == MQTT_PROFILE_ROCKET;
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+      httpd_query_key_value(query, "profile", profile, sizeof(profile)) == ESP_OK) {
+    if (!strcmp(profile, "rocket")) rocket = true;
+    else if (!strcmp(profile, "custom")) rocket = false;
+    else { free(cfg); return httpd_resp_send_404(req); }
+  }
+  (void)mqtt_service_device_id(device);
+  const mqtt_credentials_t *cred = rocket ? &cfg->rocket : &cfg->custom;
+  char prefix[235];
+  int n = snprintf(prefix, sizeof(prefix), "{\"enabled\":%s,\"profile\":\"%s\",\"status\":\"%s\",\"error\":\"%s\","
+                   "\"device_id\":\"%s\",\"password_set\":%s,\"port\":%u,\"username\":",
+                   cfg->enabled ? "true" : "false", cfg->profile == MQTT_PROFILE_ROCKET ? "rocket" : "custom",
+                   mqtt_service_status(), mqtt_service_error(), device, cred->password[0] ? "true" : "false", (unsigned)cfg->port);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  esp_err_t err = ESP_FAIL;
+  if (n > 0 && (size_t)n < sizeof(prefix) && httpd_resp_send_chunk(req, prefix, n) == ESP_OK &&
+      mqtt_send_string(req, cred->username) == ESP_OK &&
+      httpd_resp_send_chunk(req, ",\"host\":", sizeof(",\"host\":") - 1) == ESP_OK &&
+      mqtt_send_string(req, rocket ? "" : cfg->host) == ESP_OK &&
+      httpd_resp_send_chunk(req, ",\"base_topic\":", sizeof(",\"base_topic\":") - 1) == ESP_OK &&
+      mqtt_send_string(req, rocket ? "" : cfg->base_topic) == ESP_OK &&
+      httpd_resp_send_chunk(req, "}", 1) == ESP_OK)
+    err = httpd_resp_send_chunk(req, NULL, 0);
+  free(cfg);
+  return err;
+}
+
 static esp_err_t http_server_get_handler(httpd_req_t *req)
 {
   const t_http_page_url *pg = req->user_ctx;
@@ -866,7 +1048,17 @@ static esp_err_t http_app_register_uri_routes(void)
       return err;
     }
   }
-  return ESP_OK;
+  memset(&route, 0, sizeof(route));
+  route.uri = CONFIG_WEBAPP_LOCATION "control.json";
+  route.method = HTTP_POST;
+  route.handler = http_control_post;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+  route.uri = CONFIG_WEBAPP_LOCATION "mqtt.json";
+  route.handler = http_mqtt_post;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+  route.method = HTTP_GET;
+  route.handler = http_mqtt_get;
+  return httpd_register_uri_handler(httpd_handle, &route);
 }
 
 esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
@@ -905,7 +1097,7 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
   }
   config.lru_purge_enable = lru_purge_enable;
   config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) +
-                            2 + HTTP_LED_MAP_ROUTE_COUNT;
+                            5 + HTTP_LED_MAP_ROUTE_COUNT;
   err = httpd_start(&httpd_handle, &config);
   if (err != ESP_OK)
     goto failed;

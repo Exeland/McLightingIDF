@@ -36,6 +36,7 @@
     X(INT, leds_anim.color, "s20", 0xFFAA00, 0, 0xFFFFFF)                       \
     X(INT, leds_anim.speed, "s21", 128, 0, SETTINGS_ANIM_SPEED_MAX)             \
     X(INT, leds_anim.brght, "s22", 127, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)        \
+    X(INT, leds_anim.power_off, "s23", 0, 0, 1)                                 \
     X(INT, vers, "s1", DEF_SETT_VERS, DEF_SETT_VERS, DEF_SETT_VERS)
 
 typedef enum
@@ -268,6 +269,8 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
         {
             const settings_field_t *field = &settings_fields[i];
             err = read_field(handle, field, &candidate);
+            if (err == ESP_ERR_NVS_NOT_FOUND && strcmp(field->key, "s23") == 0)
+                err = ESP_OK;
             if (err != ESP_OK)
             {
                 ESP_LOGE(SETTINGS_TAG, "NVS read failed for key %s: %d", field->key, (int)err);

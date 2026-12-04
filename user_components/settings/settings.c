@@ -230,7 +230,8 @@ bool settings_update_ledsanim(t_settings_ledanim *anim)
     ready = settings_ready && value.mode >= 0 && value.mode <= SETTINGS_ANIM_MODE_MAX &&
             value.color >= 0 && value.color <= 0xFFFFFF && value.speed >= 0 &&
             value.speed <= SETTINGS_ANIM_SPEED_MAX && value.brght >= 0 &&
-            value.brght <= SETTINGS_ANIM_BRIGHTNESS_MAX;
+            value.brght <= SETTINGS_ANIM_BRIGHTNESS_MAX &&
+            value.power_off >= 0 && value.power_off <= 1;
     if (ready)
     {
         settings_storage.leds_anim = value;

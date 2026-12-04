@@ -167,6 +167,27 @@ int main()
     assert(led_animator_init_checked());
     assert(snapshot().device_count == WS2812_MAX_LEDS && snapshot().output_valid);
     assert(snapshot().mode == LED_IDENTIFY_NORMAL && snapshot().last_result == LED_IDENTIFY_NONE);
+    led_control_t control{};
+    control.fields = LED_CONTROL_POWER | LED_CONTROL_BRIGHTNESS;
+    control.on = false;
+    control.brightness = 25;
+    uint32_t generation = 2;
+    assert(!led_animator_apply_control(&control, &generation, 1));
+    assert(led_animator_getpower() && led_animator_getbrightness() == 20);
+    assert(led_animator_apply_control(&control, &generation, 2));
+    run_owner_once();
+    white_frame(-1, 0);
+    led_control_t applied{};
+    assert(led_animator_applied_control(&applied) && !applied.on && applied.brightness == 25);
+    // The host fixture restarts the task entry point on each simulated yield.
+    animator_initial_applied = published_applied;
+    led_animator_setbrightness(20);
+    assert(!led_animator_getpower());
+    led_animator_setpower(true);
+    run_owner_once();
+    assert(led_animator_applied_control(&applied) && applied.on && applied.brightness == 20);
+    animator_initial_applied = published_applied;
+    controls_revision = 0;
     int old_frames = frames;
     run(LED_IDENTIFY_SELECT, LED_IDENTIFY_INVALID_STATE, 0, 64);
     run(LED_IDENTIFY_BLACKOUT, LED_IDENTIFY_INVALID_STATE);

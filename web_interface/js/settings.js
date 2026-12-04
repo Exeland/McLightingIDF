@@ -122,9 +122,56 @@ async function load() {
         schema = nextSchema; baseline = cloneSettings(next); draft = next; settingsReady = true;
         // Reload is a RAM snapshot, not evidence that a previous NVS save succeeded.
         drawSettings(); settingNotice(persistencePending ? lang('persistence_unknown') : ''); showMessage('connected');
+        await loadMqtt();
     } catch (error) {
         _('settingsList').replaceChildren(); settingNotice(lang('settings_load_failed')); showMessage('disconnected'); throw error;
     } finally { setBusy(false); }
+}
+
+let mqttTimer;
+async function loadMqtt() {
+    const form = _('mqttForm');
+    if (!form) return;
+    const profile = _('mqttProfile'), status = _('mqttStatus');
+    function render(data) {
+        status.textContent = `${data.device_id} · ${lang('mqtt_' + data.status.toLowerCase())}` +
+            (data.status === 'ERROR' && data.error ? ' · ' + lang('mqtt_reason_' + data.error) : '');
+    }
+    async function read(useActive) {
+        const selected = profile.value;
+        const data = await apiGetJson('mqtt.json' + (useActive ? '' : '?profile=' + selected));
+        if (!useActive && profile.value !== selected) return;
+        if (useActive) profile.value = data.profile;
+        _('mqttEnabled').checked = data.enabled;
+        _('mqttCustom').hidden = profile.value === 'rocket';
+        _('mqttRocket').hidden = profile.value !== 'rocket';
+        _('mqttHost').value = data.host;
+        _('mqttPort').value = data.port;
+        _('mqttTopic').value = data.base_topic;
+        _('mqttUsername').value = data.username;
+        _('mqttPassword').value = '';
+        _('mqttPassword').placeholder = data.password_set ? '••••••' : '';
+        _('mqttClear').checked = false;
+        render(data);
+    }
+    function failed() { status.textContent = lang('request_failed'); }
+    profile.onchange = () => read(false).catch(failed);
+    form.onsubmit = async event => {
+        event.preventDefault();
+        const values = {enabled: _('mqttEnabled').checked, profile: profile.value, username: _('mqttUsername').value};
+        if (profile.value === 'custom') Object.assign(values, {host: _('mqttHost').value, port: _('mqttPort').value, base_topic: _('mqttTopic').value});
+        if (_('mqttClear').checked) values.password = '';
+        else if (_('mqttPassword').value) values.password = _('mqttPassword').value;
+        try {
+            await apiRequest('mqtt.json', {method: 'POST', body: new URLSearchParams(values).toString()});
+            await read(true);
+        } catch (_) { failed(); }
+    };
+    await read(true).catch(failed);
+    clearInterval(mqttTimer);
+    mqttTimer = setInterval(() => {
+        if (!document.hidden && _('mqttSection').open) apiGetJson('mqtt.json').then(render).catch(failed);
+    }, 3000);
 }
 function importSettings(data) {
     if (!isObject(data)) throw new Error(lang('invalid_file'));
