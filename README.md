@@ -4,12 +4,12 @@
 
 ## Сборка прошивки
 
-В Windows запустите в VS Code задачу **ESP8266: Build**. Она ожидает SDK и инструменты в соседней папке `esp8266` и записывает образ в `build-esp8266/McLighting.bin`. Задачи Build, Clean, Menuconfig, Flash и Monitor используют общий каталог.
+В Windows запустите в VS Code задачу **ESP8266: Build**. Задачи ESP8266 используют инструменты из соседней папки `esp8266` и изолированную копию SDK в `.scratch/memory-001a-fix/sdk`. Подготовьте эту копию по [инструкции применения патча HTTPD](MEMORY-001A-FIX_REPORT.md#применение-патча-и-воспроизведение). Общий каталог задач для артефактов сборки — `.scratch/build-esp8266-patched`, образ — `McLighting.bin`.
 
-Из корня проекта ту же сборку можно запустить в `cmd.exe`.
+Задачи VS Code передают Git исключение `safe.directory` только для этой копии SDK и только для процессов задачи. Это позволяет использовать копию, созданную под учётной записью песочницы. Из корня проекта ту же сборку можно запустить в `cmd.exe`, если копия SDK принадлежит текущему пользователю.
 
 ```bat
-..\esp8266\scripts\esp8266.cmd all "BUILD_DIR_BASE=$(CURDIR)/build-esp8266"
+..\esp8266\scripts\esp8266.cmd all "IDF_PATH:=$(realpath %CD:\=/%)/.scratch/memory-001a-fix/sdk" "BUILD_DIR_BASE:=$(realpath %CD:\=/%)/.scratch/build-esp8266-patched"
 ```
 
 Для обычной сборки достаточно уже включённого в проект `user_components/http_app/webfiles.h`. Если изменились файлы в `web_interface/`, обновите встроенные ресурсы через `compress_web_files.bat`. Конвертеру нужен Python 3 и локально установленные зависимости.
