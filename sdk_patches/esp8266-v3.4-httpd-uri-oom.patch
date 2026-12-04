@@ -1,7 +1,7 @@
 --- a/components/esp_http_server/src/httpd_uri.c
 +++ b/components/esp_http_server/src/httpd_uri.c
 @@ -60,24 +60,25 @@
-
+ 
      for (int i = 0; i < hd->config.max_uri_handlers; i++) {
          if (hd->hd_calls[i] == NULL) {
 -            hd->hd_calls[i] = malloc(sizeof(httpd_uri_t));
@@ -11,7 +11,7 @@
                  /* Failed to allocate memory */
                  return ESP_ERR_HTTPD_ALLOC_MEM;
              }
-
+ 
              /* Copy URI string */
 -            hd->hd_calls[i]->uri = strdup(uri_handler->uri);
 -            if (hd->hd_calls[i]->uri == NULL) {
@@ -22,7 +22,7 @@
 +                free(route);
                  return ESP_ERR_HTTPD_ALLOC_MEM;
              }
-
+ 
              /* Copy remaining members */
 -            hd->hd_calls[i]->method   = uri_handler->method;
 -            hd->hd_calls[i]->handler  = uri_handler->handler;
