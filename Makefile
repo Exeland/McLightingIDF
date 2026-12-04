@@ -4,13 +4,25 @@
 #
 
 PROJECT_NAME := McLighting
-PROJECT_VER := 1
+# Pass only a validated value into the SDK, even while it generates makefiles.
+override PROJECT_VER := $(or $(shell awk 'NR == 1 { sub(/\r$$/, ""); version = $$0 } \
+  END { if (NR == 1 && length(version) <= 31 && version ~ /^[0-9]+\.[0-9]+\.[0-9]+$$/) print version }' \
+  "$(CURDIR)/version.txt"),invalid)
 EXTRA_COMPONENT_DIRS := user_components
 
 include $(IDF_PATH)/make/project.mk
 
 # The SDK calls make_prepare before building application components.
-make_prepare: check-httpd-sdk-patch
+make_prepare: check-httpd-sdk-patch check-firmware-version
+
+.PHONY: check-firmware-version
+check-firmware-version:
+	@if [ '$(PROJECT_VER)' = invalid ]; then \
+		printf '%s\n' 'Set version.txt to MAJOR.MINOR.PATCH (at most 31 bytes).' >&2; exit 1; \
+	fi
+	@if [ -n '$(filter y,$(CONFIG_APP_PROJECT_VER_FROM_CONFIG) $(CONFIG_APP_EXCLUDE_PROJECT_VER_VAR))' ]; then \
+		printf '%s\n' 'Disable CONFIG_APP_PROJECT_VER_FROM_CONFIG and CONFIG_APP_EXCLUDE_PROJECT_VER_VAR to use version.txt.' >&2; exit 1; \
+	fi
 
 .PHONY: check-httpd-sdk-patch
 check-httpd-sdk-patch:

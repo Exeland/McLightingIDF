@@ -7,6 +7,19 @@
     <title>McLighting · About</title>
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
+    <script>
+        async function load() {
+            const info = await apiGetJson('info.json');
+            const fields = _('firmwareInfo').querySelectorAll('[data-info]');
+            if (!info || !Number.isInteger(info.api_version) || info.api_version < 1 ||
+                [...fields].some(field => field.dataset.info !== 'api_version' &&
+                    (typeof info[field.dataset.info] !== 'string' || !info[field.dataset.info]))) {
+                throw new Error(lang('invalid_response'));
+            }
+            for (const field of fields) field.textContent = info[field.dataset.info];
+            _('firmwareInfo').hidden = false;
+        }
+    </script>
 </head>
 <body data-page="about" onload="loadLang()">
 <div class="app">
@@ -16,6 +29,13 @@
         <div id="status" role="status" aria-live="polite"></div>
         <section class="about-panel">
             <div class="about-title"><span class="device-icon" aria-hidden="true"></span><div><h2>McLighting</h2><p class="muted" data-translate="device_description">Addressable LED controller</p></div></div>
+            <dl id="firmwareInfo" hidden>
+                <dt data-translate="info_firmware">Firmware</dt><dd data-info="firmware"></dd>
+                <dt data-translate="info_version">Firmware version</dt><dd data-info="version"></dd>
+                <dt data-translate="info_api_version">API version</dt><dd data-info="api_version"></dd>
+                <dt data-translate="info_git_revision">Git revision</dt><dd data-info="git_revision"></dd>
+                <dt data-translate="info_sdk_version">SDK version</dt><dd data-info="sdk_version"></dd>
+            </dl>
             <p data-translate="about_developer">Developed by Exeland Labs</p>
             <p class="disclaimer">© 2022–2026 Exeland Labs<br><span data-translate="disclaimer">All rights reserved.</span></p>
             <a class="button primary wide" data-translate="upgrade" href="upgrade.html">Firmware update</a>

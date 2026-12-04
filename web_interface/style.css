@@ -109,6 +109,9 @@ input[type="file"] {position:absolute;width:1px;height:1px;opacity:0;overflow:hi
 .about-title {display:flex;align-items:center;gap:12px;margin:10px 0 16px}
 .about-title h2 {font-size:21px;margin:0 0 3px}
 .about-title p {margin:0}
+#firmwareInfo:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 12px;font-size:13px}
+#firmwareInfo dt {color:var(--muted)}
+#firmwareInfo dd {margin:0;overflow-wrap:anywhere}
 .device-icon {display:block;width:44px;height:44px;flex:none;background:var(--copper);mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' rx='2'/%3E%3Cpath d='M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3'/%3E%3C/svg%3E") center/contain no-repeat}
 .disclaimer {font-size:12px;color:var(--muted);white-space:pre-line}
 .brand-link {display:grid;text-align:center;gap:2px;margin:24px 0 12px;border-top:1px solid var(--border);padding-top:16px;color:var(--muted);font-size:12px}

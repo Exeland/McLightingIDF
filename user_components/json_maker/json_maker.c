@@ -15,12 +15,15 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "firmware_git.h"
 #include "../../main/led_animator.h"
 #include "../settings/settings.h"
 
 #define JSON_MAKER_BUFF_LEN 640U
 /* Current Settings enum labels are none/mqtt/mdb, ru/en and RGB permutations. */
 #define JSON_ENUM_TEXT_MAX 16U
+#define HTTP_API_VERSION 1
 
 /* One shared buffer; caller owns it from lock through HTTP send. */
 static char json_print_buff[JSON_MAKER_BUFF_LEN];
@@ -217,6 +220,25 @@ char *get_state_json_data(void)
                      led_animator_getmode(), led_animator_getspeed(),
                      led_animator_getbrightness(), color[0], color[1], color[2]);
     json_writer_t wr = {0, n < 0 || (size_t)n >= sizeof(json_print_buff)};
+    return json_finish(&wr);
+}
+
+char *get_info_json_data(void)
+{
+    if (!json_owned())
+        return NULL;
+
+    const esp_app_desc_t *app = esp_ota_get_app_description();
+    json_writer_t wr = {0};
+    json_append(&wr, "{\"firmware\":\"McLightingIDF\",\"version\":");
+    json_append_string(&wr, app->version, sizeof(app->version));
+    json_append(&wr, ",\"api_version\":");
+    json_append_int(&wr, HTTP_API_VERSION);
+    json_append(&wr, ",\"git_revision\":");
+    json_append_string(&wr, FIRMWARE_GIT_REVISION, sizeof(FIRMWARE_GIT_REVISION));
+    json_append(&wr, ",\"sdk_version\":");
+    json_append_string(&wr, app->idf_ver, sizeof(app->idf_ver));
+    json_append(&wr, "}");
     return json_finish(&wr);
 }
 

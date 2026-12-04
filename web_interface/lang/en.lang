@@ -110,6 +110,11 @@
   "export_settings_label": "Export",
   "device_description": "Addressable LED controller",
   "about_developer": "Developed by Exeland Labs",
+  "info_firmware": "Firmware",
+  "info_version": "Firmware version",
+  "info_api_version": "API version",
+  "info_git_revision": "Git revision",
+  "info_sdk_version": "SDK version",
   "back_about": "Back to information",
   "upload_progress": "Upload progress"
 }

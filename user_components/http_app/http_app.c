@@ -183,6 +183,7 @@ const t_http_page_url http_def_page_urls[] = {
     DEFF_PAGE_URL_SETT_MENUJSON,
     DEFF_PAGE_URL(http_modesjson_url, HTTP_RESPONSE_MODES, NULL),
     DEFF_PAGE_URL(http_statejson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_state_json_data),
+    DEFF_PAGE_URL(CONFIG_WEBAPP_LOCATION "info.json", DEFF_HTTP_PAGE_TYPE_JSON, get_info_json_data),
     DEFF_PAGE_URL(http_sett_authjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_auth_json_data),
     DEFF_PAGE_URL(http_sett_apjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_ap_json_data),
     DEFF_PAGE_URL(http_sett_nwjson_url, DEFF_HTTP_PAGE_TYPE_JSON, get_sett_nw_json_data),

@@ -110,6 +110,11 @@
   "export_settings_label": "Экспорт",
   "device_description": "Контроллер адресных светодиодов",
   "about_developer": "Разработано Exeland Labs",
+  "info_firmware": "Прошивка",
+  "info_version": "Версия прошивки",
+  "info_api_version": "Версия API",
+  "info_git_revision": "Ревизия Git",
+  "info_sdk_version": "Версия SDK",
   "back_about": "К информации",
   "upload_progress": "Прогресс обновления"
 }
