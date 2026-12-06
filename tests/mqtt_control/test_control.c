@@ -15,11 +15,9 @@ int main(void)
                  "\"color\":{\"r\":255,\"g\":0,\"b\":128},\"effect\":\"STATIC\",\"effect_id\":0}", &value));
     assert(value.fields == 31 && value.on && value.color == 0xff0080);
     char state[160];
-    assert(mqtt_control_format(&value, false, state, sizeof(state)) == strlen(state));
+    assert(mqtt_control_format(&value, state, sizeof(state)) == strlen(state));
     assert(parse(state, &value));
-    assert(mqtt_control_format(&value, true, state, sizeof(state)) == strlen(state));
-    assert(strcmp(state, "{\"state\":\"ON\"}") == 0);
-    assert(!mqtt_control_format(&value, false, state, 5));
+    assert(!mqtt_control_format(&value, state, 5));
     const char *invalid[] = {
         "{}", "{\"brightness\":256}", "{\"brightness\":01}", "{\"brightness\":-1}",
         "{\"speed\":1.0}", "{\"speed\":1,\"speed\":2}", "{\"effect\":\"missing\"}",

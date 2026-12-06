@@ -20,6 +20,61 @@
 #include "settings.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+/* Schema defaults and value validation ranges. The NVS key mapping lives in
+ * app_storage: this is the only source of default values. */
+#define SETTINGS_DEF_AUTH_PASS "12345678"
+
+enum
+{
+    SETTINGS_TYPE_STR,
+    SETTINGS_TYPE_BOOL,
+    SETTINGS_TYPE_INT
+};
+
+/* X(kind, member, default, min, max) */
+#define SETTINGS_DEFAULTS(X)                                                    \
+    X(SETTINGS_TYPE_STR, auth.pswd, SETTINGS_DEF_AUTH_PASS, 0, 0)                             \
+    X(SETTINGS_TYPE_STR, ap.ssid, CONFIG_DEFAULT_AP_SSID, 0, 0)                               \
+    X(SETTINGS_TYPE_STR, ap.pswd, CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                           \
+    X(SETTINGS_TYPE_STR, nw.ssid, CONFIG_DEFAULT_AP_SSID, 0, 0)                               \
+    X(SETTINGS_TYPE_STR, nw.pswd, CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                           \
+    X(SETTINGS_TYPE_BOOL, nw_enable, false, 0, 1)                                             \
+    X(SETTINGS_TYPE_INT, protocol, SETTINGS_PROTO_NONE, 0, SETTINGS_PROTOCOL_COUNT - 1)       \
+    X(SETTINGS_TYPE_INT, lang, SETTINGS_LANG_RU, 0, SETTINGS_LANG_COUNT - 1)                  \
+    X(SETTINGS_TYPE_INT, leds.cnt, 8, 1, SETTINGS_LED_COUNT_MAX)                              \
+    X(SETTINGS_TYPE_INT, leds.order, 0, 0, SETTINGS_LED_ORDER_COUNT - 1)                      \
+    X(SETTINGS_TYPE_INT, leds_anim.mode, 0, 0, SETTINGS_ANIM_MODE_MAX)                        \
+    X(SETTINGS_TYPE_INT, leds_anim.color, 0xFFAA00, 0, 0xFFFFFF)                              \
+    X(SETTINGS_TYPE_INT, leds_anim.speed, 128, 0, SETTINGS_ANIM_SPEED_MAX)                    \
+    X(SETTINGS_TYPE_INT, leds_anim.brght, 127, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)               \
+    X(SETTINGS_TYPE_INT, leds_anim.power_off, 0, 0, 1)                                        \
+    X(SETTINGS_TYPE_STR, mqtt.host, "", 0, 0)                                                 \
+    X(SETTINGS_TYPE_STR, mqtt.base_topic, "", 0, 0)                                           \
+    X(SETTINGS_TYPE_STR, mqtt.credentials.username, "", 0, 0)                                 \
+    X(SETTINGS_TYPE_STR, mqtt.credentials.password, "", 0, 0)                                 \
+    X(SETTINGS_TYPE_STR, mqtt.client_id, "", 0, 0)                                            \
+    X(SETTINGS_TYPE_INT, mqtt.profile, MQTT_PROFILE_CUSTOM, 0, 1)                             \
+    X(SETTINGS_TYPE_INT, mqtt.port, 1883, 1, 65535)                                           \
+    X(SETTINGS_TYPE_BOOL, mqtt.enabled, false, 0, 1)                                          \
+    X(SETTINGS_TYPE_INT, vers, SETTINGS_DEF_VERS, SETTINGS_DEF_VERS, SETTINGS_DEF_VERS)
+
+#define FIELD_DEFAULT(kind, member, value, min, max) .member = value,
+const t_settings default_set = {SETTINGS_DEFAULTS(FIELD_DEFAULT)};
+#undef FIELD_DEFAULT
+
+typedef struct
+{
+    size_t offset, size;
+    bool str;
+    int min, max;
+} settings_range_t;
+
+#define FIELD_RANGE(kind, member, value, min, max)                               \
+    {offsetof(t_settings, member), sizeof(((t_settings *)0)->member), kind == SETTINGS_TYPE_STR, min, max},
+static const settings_range_t settings_ranges[] = {SETTINGS_DEFAULTS(FIELD_RANGE)};
+#undef FIELD_RANGE
+
 static const char SETTINGS_TAG[] = "SETT";
 const char *sett_str_lang[] = {"ru", "en"};
 const char *sett_str_protocol[] = {"none", "mqtt", "mdb"};
@@ -91,7 +146,31 @@ bool settings_make_defaults(t_settings *out)
         out->ap.ssid[cap - 1] = '\0';
         ESP_LOGW(SETTINGS_TAG, "Default AP SSID: MAC unavailable or SSID buffer too small");
     }
-    return app_storage_settings_valid(out);
+    return settings_validate(out);
+}
+
+bool settings_validate(const t_settings *settings)
+{
+    if (!settings)
+        return false;
+    for (size_t i = 0; i < ARRAY_SIZE(settings_ranges); ++i)
+    {
+        const settings_range_t *range = &settings_ranges[i];
+        const unsigned char *ptr = (const unsigned char *)settings + range->offset;
+        if (range->str)
+        {
+            if (memchr(ptr, '\0', range->size) == NULL)
+                return false;
+        }
+        else
+        {
+            int value;
+            memcpy(&value, ptr, sizeof(value));
+            if (value < range->min || value > range->max)
+                return false;
+        }
+    }
+    return true;
 }
 
 /* Public API */
@@ -248,6 +327,23 @@ bool settings_update_nw_enable(bool enabled)
     if (ready)
     {
         settings_storage.nw_enable = enabled;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+bool settings_update_mqtt(const t_settings_mqtt *mqtt)
+{
+    bool ready;
+    if (!mqtt)
+    {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    ready = settings_ready;
+    if (ready)
+    {
+        settings_storage.mqtt = *mqtt;
     }
     taskEXIT_CRITICAL();
     return ready;

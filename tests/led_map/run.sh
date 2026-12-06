@@ -16,8 +16,11 @@ flags=(-std=c11 -g -Wall -Wextra -Werror -pthread "${extra[@]}")
 "${CC:-cc}" "${flags[@]}" "${includes[@]}" -Dmalloc=map_test_malloc -Dfree=map_test_free \
     -D'CONFIG_DEFAULT_AP_SSID="esp"' -D'CONFIG_DEFAULT_AP_PASSWORD="12345678"' \
     -c user_components/app_storage/app_storage.c -o "$out/app_storage.o"
+"${CC:-cc}" "${flags[@]}" "${includes[@]}" \
+    -D'CONFIG_DEFAULT_AP_SSID="esp"' -D'CONFIG_DEFAULT_AP_PASSWORD="12345678"' \
+    -c user_components/settings/settings.c -o "$out/settings.o"
 "${CC:-cc}" "${flags[@]}" "${includes[@]}" tests/led_map/test_led_map.c \
-    "$out/led_map.o" "$out/app_storage.o" -o "$out/test_led_map.exe"
+    "$out/led_map.o" "$out/app_storage.o" "$out/settings.o" -o "$out/test_led_map.exe"
 printf '#include "led_map.h"\nesp_err_t (*init_map)() = led_map_init;\n' |
     "${CXX:-c++}" -std=c++11 -Wall -Werror "${includes[@]}" -x c++ -fsyntax-only -
 

@@ -1,0 +1,12 @@
+{
+    "enabled": true,
+    "profile": "custom",
+    "status": "CONNECTED",
+    "error": "",
+    "device_id": "mclighting-ecfabc3945e1",
+    "password_set": true,
+    "port": 1883,
+    "username": "user",
+    "host": "mq.rocket-home.ru",
+    "base_topic": "mclighting/test"
+}

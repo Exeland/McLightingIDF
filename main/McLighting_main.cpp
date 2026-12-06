@@ -19,7 +19,7 @@
 #include "../user_components/ota_http_updater/ota_http_updater.h"
 #include "definitions.h"
 #include "led_animator.h"
-#include "../user_components/mqtt_control/mqtt_settings.h"
+#include "../user_components/settings/mqtt_settings.h"
 #include "../user_components/mqtt_control/mqtt_service.h"
 #include "led_map.h"
 #if defined(GPIO_BUTTON_X)

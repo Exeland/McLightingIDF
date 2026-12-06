@@ -1,235 +1,482 @@
-'use strict';
-const sections = ['auth', 'ap', 'nw', 'sys'];
-const fieldIds = {auth:['pswd'], ap:['ssid','pswd'], nw:['enbl','ssid','pswd'], sys:['lang','led_cnt','led_order']};
-const orderOptions = ['RGB','GBR','BRG','RBG','GRB','BGR'];
+﻿'use strict';
+
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
-let schema = null, baseline = {}, draft = {}, settingsBusy = false, settingsReady = false, persistencePending = false;
-const inputs = new Map();
-function settingLabel(group, id) { return lang('setting_name_' + group + '_' + id); }
-function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-function checkValueType(group, id, value) {
-    if (id === 'enbl') return typeof value === 'boolean';
-    if (id === 'led_cnt') return Number.isInteger(value);
-    if (id === 'lang') return ['ru','en'].includes(value);
-    if (id === 'led_order') return orderOptions.includes(value);
-    return typeof value === 'string';
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const identifier = value => typeof value === 'string' && /^[a-z][a-z0-9_]*$/.test(value) && value !== 'constructor' && value !== 'prototype';
+const route = value => typeof value === 'string' && /^[a-z][a-z0-9_]*\.json$/.test(value);
+const editable = field => field.html === 'sel' || field.html === 'inpt';
+const matches = (condition, values) => !condition || Object.entries(condition).every(([key, value]) => values[key] === value);
+const available = (field, values) => matches(field.visibleIf, values) && matches(field.enabledIf, values);
+let schema, sections = [], settingsBusy = false, settingsReady = false, persistencePending = false;
+let generation = 0, pollTimer, pollInFlight = false;
+const rows = new Map();
+
+function fieldValid(field, value, values = {}, present = false, validatingDefault = false) {
+    if (field.html === 'sel') return field.opt.includes(value);
+    if (field.type === 'chbx') return typeof value === 'boolean';
+    if (field.type === 'num') return Number.isInteger(value) && value >= field.min && value <= field.max &&
+        (value - field.min) % field.step === 0;
+    if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return false;
+    try { encodeURIComponent(value); } catch (_) { return false; }
+    if (!value) return validatingDefault || present || !(field.required || (field.requiredIf && matches(field.requiredIf, values)));
+    const size = bytes(value);
+    return size >= (field.minBytes ?? 0) && size <= (field.maxBytes ?? Infinity) &&
+        (!field.exclude || !Array.from(value).some(char => field.exclude.includes(char))) &&
+        (!field.pattern || new RegExp('^(?:' + field.pattern + ')$').test(value));
 }
-function validateSetting(group, id, value) {
-    const invalid = () => { throw new Error(settingLabel(group,id) + ': ' + lang('invalid_value')); };
-    if (!checkValueType(group, id, value)) invalid();
-    if (id === 'led_cnt' && (value < 1 || value > 384)) invalid();
-    if (typeof value !== 'string') return;
-    const n = bytes(value);
-    if (/["\x00-\x1f\x7f]/.test(value)) invalid(); // Shell has no quote-escape syntax.
-    if (id === 'ssid' && (n > 31 || (group === 'ap' && n === 0))) invalid();
-    if (id === 'pswd' && (group === 'auth' ? n < 8 || n > 31 : n !== 0 && (n < 8 || n > 63))) invalid();
-    // Reject malformed UTF-16 (encodeURIComponent would otherwise throw later).
-    try { encodeURIComponent(value); } catch (_) { invalid(); }
-}
-function buildSettingCommand(group, id, value) {
-    validateSetting(group,id,value);
-    const command = 'set ' + group + '.' + id + ' ' + (typeof value === 'string' ? '"' + value + '"' : String(value));
-    commandUrl(command); // validate full decoded length before sending anything.
-    return command;
-}
+
 function validateSchema(data) {
-    if (!isObject(data)) throw new Error(lang('invalid_response'));
-    for (const group of sections) {
-        if (!Array.isArray(data[group])) throw new Error(lang('invalid_response'));
-        for (const id of fieldIds[group]) {
-            if (data[group].filter(f => isObject(f) && f.id === id).length !== 1) throw new Error(lang('invalid_response'));
+    const invalid = () => { throw new Error(lang('invalid_response')); };
+    if (!isObject(data) || !Array.isArray(data.menu) || data.menu.length !== 1 ||
+        data.menu[0]?.html !== 'menu' || !Array.isArray(data.menu[0].val) ||
+        !data.menu[0].val.length || !isObject(data.meta) || !isObject(data.commands)) invalid();
+    const order = data.menu[0].val;
+    if (new Set(order).size !== order.length) invalid();
+    for (const command of ['persist','reset']) {
+        if (typeof data.commands[command] !== 'string') invalid();
+        commandUrl(data.commands[command]);
+    }
+    for (const id of order) {
+        if (!identifier(id) || !own(data,id) || !own(data.meta,id) || !Array.isArray(data[id]) || !data[id].length) invalid();
+        const fields = data[id], meta = data.meta[id];
+        if (!isObject(meta) || !route(meta.load?.url) || !['command','form'].includes(meta.save?.transport)) invalid();
+        if (meta.save.transport === 'form' && (!route(meta.save.url) || !Array.isArray(meta.save.include))) invalid();
+        if (meta.poll !== undefined && (!Number.isInteger(meta.poll) || meta.poll < 1000)) invalid();
+        const names = new Map();
+        for (const field of fields) {
+            if (!isObject(field) || !identifier(field.id) || names.has(field.id) ||
+                !['inpt','sel','value','note','link'].includes(field.html) || typeof field.label !== 'string') invalid();
+            names.set(field.id, field);
+            if (field.html === 'inpt' && !['txt','pswd','num','chbx'].includes(field.type)) invalid();
+            if (field.html === 'sel' && (!Array.isArray(field.opt) || !field.opt.length ||
+                new Set(field.opt).size !== field.opt.length || field.opt.some(value => typeof value !== 'string'))) invalid();
+            if (field.type === 'num' && (![field.min,field.max,field.step].every(Number.isInteger) ||
+                field.min > field.max || field.step <= 0)) invalid();
+            for (const limit of ['minBytes','maxBytes']) {
+                if (field[limit] !== undefined && (!Number.isInteger(field[limit]) || field[limit] < 0)) invalid();
+            }
+            if ((field.minBytes ?? 0) > (field.maxBytes ?? Infinity)) invalid();
+            if (field.pattern !== undefined && (typeof field.pattern !== 'string' || field.pattern.length > 128)) invalid();
+            if (field.pattern) new RegExp('^(?:' + field.pattern + ')$');
+            if (field.exclude !== undefined && typeof field.exclude !== 'string') invalid();
+            if (field.html === 'link' && (typeof field.href !== 'string' || !/^https:\/\/[^\s]+$/.test(field.href))) invalid();
+            if (field.html === 'value' && field.source !== undefined && !identifier(field.source)) invalid();
+            if (field.scoped && !meta.variant) invalid();
+            if (field.writeOnly && (field.type !== 'pswd' || !field.secret || !identifier(field.present))) invalid();
+            if (field.clearLabel !== undefined && (!field.writeOnly ||
+                typeof field.clearLabel !== 'string' || !field.clearLabel)) invalid();
+            if (editable(field) && !fieldValid(field, field.val, {}, false, true)) invalid();
         }
+        for (const field of fields) for (const rule of ['visibleIf','enabledIf','requiredIf']) {
+            if (field[rule] === undefined) continue;
+            if (!isObject(field[rule]) || !Object.keys(field[rule]).length) invalid();
+            for (const [key,value] of Object.entries(field[rule])) {
+                const dependency = names.get(key);
+                if (!dependency && rule === 'requiredIf' && typeof value === 'boolean' &&
+                    fields.some(item => item.writeOnly && item.present === key)) continue;
+                if (!dependency || !editable(dependency) || dependency.writeOnly ||
+                    !fieldValid(dependency,value,{},false,true)) invalid();
+            }
+        }
+        if (meta.variant && (names.get(meta.variant.field)?.html !== 'sel' ||
+            names.get(meta.variant.field).scoped || !identifier(meta.variant.query))) invalid();
+        if (meta.save.transport === 'form' && meta.save.include.some(key => !names.has(key) || !editable(names.get(key)))) invalid();
     }
     return data;
 }
-function cloneSettings(data) { return JSON.parse(JSON.stringify(data)); }
-function settingNotice(text) { _('settings_notice').textContent = text; }
-function updateButtons() {
-    for (const el of document.querySelectorAll('#settingsList input, #settingsList select, #settingsList button, #sett_btns button, #sett_btns input'))
-        el.disabled = settingsBusy || (!settingsReady && el.id !== 'reload_settings');
+
+function sectionValues(section, variant = section.selected) {
+    return {...section.draft, ...section.variants.get(variant)?.draft};
 }
-function setBusy(value) { settingsBusy = value; updateButtons(); }
-function drawSettings() {
-    const root = _('settingsList'); root.replaceChildren(); inputs.clear();
-    for (const group of sections) {
-        const details = element('details', undefined, 'settings-section'); details.open = true; details.dataset.group = group;
-        details.appendChild(element('summary', lang('setting_name_' + group)));
-        for (const id of fieldIds[group]) {
-            const row = element('div', undefined, 'setting-row'), label = element('label', settingLabel(group,id));
-            const input = element(id === 'lang' || id === 'led_order' ? 'select' : 'input');
-            input.id = group + '_' + id; label.htmlFor = input.id;
-            if (input.tagName === 'SELECT') {
-                const opts = id === 'lang' ? ['ru','en'] : orderOptions;
-                for (const option of opts) { const opt = element('option', lang('setting_name_' + group + '_' + id + '_' + option)); opt.value = option; input.appendChild(opt); }
-                input.value = draft[group][id];
-            } else if (id === 'enbl') { input.type = 'checkbox'; input.setAttribute('role','switch'); input.checked = draft[group][id]; }
-            else {
-                input.type = id === 'pswd' ? 'password' : id === 'led_cnt' ? 'number' : 'text';
-                input.value = draft[group][id];
-                if (id === 'led_cnt') { input.min = '1'; input.max = '384'; input.step = '1'; }
-                if (id === 'pswd') input.autocomplete = 'new-password';
-                if (id === 'ssid') input.autocomplete = 'off';
-            }
-            input.addEventListener('input', () => {
-                draft[group][id] = id === 'enbl' ? input.checked : id === 'led_cnt' ? input.valueAsNumber : input.value;
-            });
-            const controls = element('div', undefined, 'setting-control'); controls.appendChild(input);
-            if (id === 'pswd') { const button = element('button', lang('show')); button.type = 'button'; button.addEventListener('click', () => show_pswd(input.id,button)); controls.appendChild(button); }
-            row.append(label, controls, element('small', lang('setting_desc_' + group + '_' + id)));
-            details.appendChild(row); inputs.set(group+'.'+id,input);
+function fieldState(section, field, variant = section.selected) {
+    return field.scoped ? section.variants.get(variant) : section;
+}
+function makeState() {
+    return {baseline:Object.create(null), draft:Object.create(null), present:Object.create(null)};
+}
+function readValues(section, response, variant, scopedOnly) {
+    if (!isObject(response)) throw new Error(lang('invalid_response'));
+    const values = {...response};
+    if (section.meta.variant) values[section.meta.variant.field] = variant;
+    for (const field of section.fields.filter(editable)) {
+        if (scopedOnly && !field.scoped) continue;
+        const state = fieldState(section, field, variant);
+        if (field.writeOnly) {
+            if (typeof response[field.present] !== 'boolean') throw new Error(lang('invalid_response'));
+            state.present[field.id] = response[field.present];
+            continue;
         }
-        root.appendChild(details);
+        if (!available(field, values) && !own(values,field.id)) continue;
+        if (!fieldValid(field, values[field.id], values, false, true)) throw new Error(lang('invalid_response'));
+        state.baseline[field.id] = state.draft[field.id] = values[field.id];
     }
-    updateButtons();
 }
+function readStatus(section, response) {
+    if (!isObject(response)) throw new Error(lang('invalid_response'));
+    const status = Object.create(null);
+    for (const field of section.fields.filter(field => field.html === 'value')) {
+        const value = response[field.source ?? field.id];
+        if (!['string','number','boolean'].includes(typeof value)) throw new Error(lang('invalid_response'));
+        status[field.id] = value;
+    }
+    section.status = status;
+}
+async function loadSection(id, definition) {
+    const meta = definition.meta[id];
+    const section = {...makeState(), id, meta, fields:definition[id], variants:new Map()};
+    const response = await apiGetJson(meta.load.url);
+    readStatus(section,response);
+    if (!meta.variant) {
+        readValues(section,response,undefined,false);
+        return section;
+    }
+    const selector = section.fields.find(field => field.id === meta.variant.field);
+    const selected = response[selector.id];
+    if (!selector.opt.includes(selected)) throw new Error(lang('invalid_response'));
+    section.selected = selected;
+    for (const option of selector.opt) section.variants.set(option,makeState());
+    readValues(section,response,selected,false);
+    for (const option of selector.opt) if (option !== selected) {
+        const query = new URLSearchParams({[meta.variant.query]:option});
+        readValues(section,await apiGetJson(meta.load.url + '?' + query),option,true);
+    }
+    return section;
+}
+
+function settingNotice(text) { _('settings_notice').textContent = text; }
+function updateControls() {
+    for (const {section,field,row,controls} of rows.values()) {
+        const values = sectionValues(section);
+        row.hidden = !matches(field.visibleIf,values);
+        for (const control of controls) control.disabled = settingsBusy || !matches(field.enabledIf,values);
+    }
+    for (const control of document.querySelectorAll('#sett_btns button, #sett_btns input'))
+        control.disabled = settingsBusy || (!settingsReady && control.id !== 'reload_settings');
+}
+function setBusy(value) {
+    if (value) generation++;
+    settingsBusy = value;
+    updateControls();
+}
+function updateStatus(section) {
+    for (const field of section.fields.filter(field => field.html === 'value')) {
+        const item = rows.get(section.id + '.' + field.id);
+        const value = section.status[field.id];
+        if (item) item.output.textContent = value === '' ? '' :
+            field.valueLabelPrefix ? lang(field.valueLabelPrefix + String(value).toLowerCase()) : String(value);
+    }
+}
+function drawSettings() {
+    const root = _('settingsList'); root.replaceChildren(); rows.clear();
+    for (const section of sections) {
+        const details = element('details', undefined, 'settings-section');
+        details.open = section.open ?? true; details.dataset.group = section.id;
+        details.addEventListener('toggle', () => { section.open = details.open; });
+        details.appendChild(element('summary',lang(section.meta.label ?? 'setting_name_' + section.id)));
+        for (const field of section.fields) {
+            const row = element('div', undefined, 'setting-row');
+            const control = element('div', undefined, 'setting-control');
+            const label = element(editable(field) ? 'label' : 'span',lang(field.label));
+            const controls = [], item = {section,field,row,controls};
+            if (editable(field)) {
+                const input = element(field.html === 'sel' ? 'select' : 'input');
+                const state = fieldState(section,field);
+                const value = state.draft[field.id] ?? field.val;
+                input.id = section.id + '_' + field.id; label.htmlFor = input.id;
+                if (field.html === 'sel') {
+                    for (const option of field.opt) {
+                        const optionLabel = field.optionLabelPrefix ? lang(field.optionLabelPrefix + option) : option;
+                        const el = element('option',optionLabel); el.value = option; input.appendChild(el);
+                    }
+                } else {
+                    input.type = {txt:'text',pswd:'password',num:'number',chbx:'checkbox'}[field.type];
+                    if (field.type === 'num') for (const attr of ['min','max','step']) input[attr] = String(field[attr]);
+                    if (field.type === 'chbx') input.setAttribute('role','switch');
+                    input.autocomplete = field.type === 'pswd' ? 'new-password' : 'off';
+                }
+                if (field.type === 'chbx') input.checked = value;
+                else input.value = field.type === 'num' && !Number.isFinite(value) ? '' : value;
+                if (field.writeOnly && state.present[field.id]) input.placeholder = '••••••';
+                input.addEventListener('input', () => {
+                    let next = field.type === 'chbx' ? input.checked : field.type === 'num' ? input.valueAsNumber : input.value;
+                    if (field.writeOnly && next === '') next = undefined;
+                    state.draft[field.id] = next;
+                    if (item.clear) item.clear.checked = false;
+                    if (section.meta.variant?.field === field.id) {
+                        section.selected = next; drawSettings();
+                    } else updateControls();
+                });
+                control.appendChild(input); controls.push(input);
+                if (field.type === 'pswd') {
+                    const button = element('button',lang('show'));
+                    button.type = 'button'; button.setAttribute('aria-label',lang('show'));
+                    button.addEventListener('click',() => show_pswd(input.id,button));
+                    control.appendChild(button); controls.push(button);
+                }
+                if (field.clearLabel) {
+                    const clear = element('input'); clear.type = 'checkbox'; clear.checked = state.draft[field.id] === '';
+                    const caption = element('label',lang(field.clearLabel));
+                    clear.id = input.id + '_clear'; caption.htmlFor = clear.id;
+                    clear.addEventListener('change',() => {
+                        state.draft[field.id] = clear.checked ? '' : undefined;
+                        input.value = '';
+                    });
+                    const clearRow = element('div',undefined,'setting-clear');
+                    clearRow.append(caption,clear); item.clear = clear;
+                    controls.push(clear); row.append(label,control,clearRow);
+                }
+            } else if (field.html === 'value') {
+                item.output = element('output');
+                if (field.live) item.output.setAttribute('aria-live','polite');
+                control.appendChild(item.output);
+            } else if (field.html === 'link') {
+                const link = element('a',lang(field.label)); link.href = field.href; row.appendChild(link);
+            } else row.appendChild(element('small',lang(field.label)));
+            if (!row.firstChild) row.append(label,control);
+            if (field.description) row.appendChild(element('small',lang(field.description)));
+            rows.set(section.id + '.' + field.id,item); details.appendChild(row);
+        }
+        root.appendChild(details); updateStatus(section);
+    }
+    updateControls();
+}
+
+function showFailure(error) {
+    if (error?.message === lang('invalid_response')) showMessage('disconnected',error.message);
+    else showMessage('disconnected',/^HTTP \d{3}$/.test(error?.message)
+        ? lang('request_failed') + ' (' + error.message + ')' : lang('request_failed'));
+}
+function startPolling() {
+    clearTimeout(pollTimer);
+    const active = sections.filter(section => section.meta.poll);
+    if (!active.length) return;
+    const interval = Math.min(...active.map(section => section.meta.poll));
+    async function schedule() {
+        const revision = generation;
+        if (!settingsBusy && !document.hidden && !pollInFlight) {
+            pollInFlight = true;
+            try {
+                for (const section of active) {
+                    if (revision !== generation) break;
+                    if (Date.now() < (section.nextPoll ?? 0)) continue;
+                    section.nextPoll = Date.now() + section.meta.poll;
+                    const response = await apiGetJson(section.meta.load.url);
+                    if (revision !== generation) break;
+                    readStatus(section,response); updateStatus(section);
+                    if (section.pollFailed) showMessage('connected');
+                    section.pollFailed = false;
+                }
+            } catch (error) {
+                if (revision === generation) {
+                    for (const section of active) section.pollFailed = true;
+                    showFailure(error);
+                }
+            } finally { pollInFlight = false; }
+        }
+        if (active.every(section => sections.includes(section))) pollTimer = setTimeout(schedule,interval);
+    }
+    pollTimer = setTimeout(schedule,interval);
+}
+
+function changesFor(section, variant = section.selected, scopedOnly = false) {
+    const values = sectionValues(section,variant);
+    return section.fields.filter(field => {
+        if (!editable(field) || (scopedOnly && !field.scoped) || !available(field,values)) return false;
+        const state = fieldState(section,field,variant);
+        return state.draft[field.id] !== state.baseline[field.id];
+    });
+}
+function pendingOtherProfiles() {
+    return sections.some(section => [...section.variants.keys()].some(option =>
+        option !== section.selected && changesFor(section,option,true).length));
+}
+function hasChanges() {
+    return persistencePending || pendingOtherProfiles() || sections.some(section => changesFor(section).length);
+}
+function commandFor(section, field, value) {
+    if (typeof value === 'string' && value.includes('"')) throw new Error(lang(field.label) + ': ' + lang('invalid_value'));
+    const command = 'set ' + section.id + '.' + field.id + ' ' + (typeof value === 'string' ? '"' + value + '"' : String(value));
+    commandUrl(command);
+    return command;
+}
+function validateConfiguration(section) {
+    const values = sectionValues(section);
+    for (const field of section.fields.filter(field => field.writeOnly)) {
+        const state = fieldState(section,field);
+        const draftValue = values[field.id];
+        values[field.present] = draftValue === undefined ? state.present[field.id] : Boolean(draftValue);
+    }
+    for (const field of section.fields.filter(editable)) {
+        if (!available(field,values)) continue;
+        const state = fieldState(section,field);
+        const value = values[field.id] ?? field.val;
+        const present = field.writeOnly && values[field.id] === undefined && state.present[field.id];
+        if (!fieldValid(field,value,values,present)) throw new Error(lang(field.label) + ': ' + lang('invalid_value'));
+    }
+}
+
+async function save() {
+    if (!settingsReady || settingsBusy) return;
+    let operations;
+    try {
+        operations = sections.flatMap(section => {
+            const changed = changesFor(section);
+            if (!changed.length) return [];
+            validateConfiguration(section);
+            const values = sectionValues(section);
+            if (section.meta.save.transport === 'command')
+                return changed.map(field => ({section, fields:[field], command:commandFor(section,field,values[field.id])}));
+            const keys = new Set([...section.meta.save.include,...changed.map(field => field.id)]);
+            const form = new URLSearchParams();
+            for (const key of keys) if (values[key] !== undefined) form.set(key,values[key]);
+            return [{section,fields:changed,form}];
+        });
+    } catch (error) { settingNotice(error.message); return; }
+    const pending = () => pendingOtherProfiles() ? ' ' + lang('settings_profile_pending') : '';
+    if (!operations.length && !persistencePending) { settingNotice(lang('no_changes') + pending()); return; }
+    setBusy(true); showMessage('loading'); let applied = 0;
+    try {
+        for (const operation of operations) {
+            const {section,fields,command,form} = operation;
+            if (command) {
+                persistencePending = true;
+                await apiCommand(command);
+            } else {
+                const answer = await apiRequest(section.meta.save.url,{method:'POST',body:form.toString()});
+                if (answer.trim() !== 'OK') throw new Error(lang('invalid_response'));
+                if (section.meta.variant) for (const field of section.fields) {
+                    if (field.html === 'value' && field.source === section.meta.variant.field)
+                        section.status[field.id] = section.selected;
+                }
+            }
+            for (const field of fields) {
+                const state = fieldState(section,field);
+                if (field.writeOnly) {
+                    state.present[field.id] = Boolean(state.draft[field.id]);
+                    delete state.draft[field.id];
+                } else state.baseline[field.id] = state.draft[field.id];
+            }
+            applied++;
+        }
+        if (persistencePending) {
+            await apiCommand(schema.commands.persist);
+            persistencePending = false;
+        }
+        settingNotice(lang('settings_saved') + pending()); showMessage('connected');
+    } catch (error) {
+        settingNotice(lang('settings_partial') + ' ' + applied + '/' + operations.length + '. ' + lang('persistence_unknown'));
+        showFailure(error);
+    } finally { drawSettings(); setBusy(false); }
+}
+
+function importSettings(data) {
+    if (!isObject(data)) throw new Error(lang('invalid_file'));
+    const assignments = [];
+    let ignored = 0;
+    function parse(section, fields, variant, scopedOnly) {
+        if (!Array.isArray(fields)) throw new Error(lang('invalid_file'));
+        const seen = new Set();
+        for (const entry of fields) {
+            if (!isObject(entry) || !identifier(entry.id) || !own(entry,'val') || seen.has(entry.id)) throw new Error(lang('invalid_file'));
+            seen.add(entry.id);
+            const field = section.fields.find(item => item.id === entry.id);
+            if (!field || !editable(field) || (scopedOnly && !field.scoped)) { ignored++; continue; }
+            if (!fieldValid(field,entry.val,{},false,true)) throw new Error(lang('invalid_file'));
+            assignments.push({section,field,variant,value:entry.val});
+        }
+    }
+    for (const [id,fields] of Object.entries(data)) {
+        if (id === '_variants') continue;
+        const section = sections.find(item => item.id === id);
+        if (!section) { ignored++; continue; }
+        const requested = Array.isArray(fields) && fields.find(field => field?.id === section.meta.variant?.field)?.val;
+        const variant = requested ?? section.selected;
+        if (section.meta.variant && !section.variants.has(variant)) throw new Error(lang('invalid_file'));
+        parse(section,fields,variant,false);
+    }
+    if (own(data,'_variants')) {
+        if (!isObject(data._variants)) throw new Error(lang('invalid_file'));
+        for (const [id,variants] of Object.entries(data._variants)) {
+            const section = sections.find(item => item.id === id && item.meta.variant);
+            if (!section) { ignored++; continue; }
+            if (!isObject(variants)) throw new Error(lang('invalid_file'));
+            for (const [variant,fields] of Object.entries(variants)) {
+                if (!section.variants.has(variant)) { ignored++; continue; }
+                parse(section,fields,variant,true);
+            }
+        }
+    }
+    if (!assignments.length) throw new Error(lang('invalid_file'));
+    for (const {section,field,variant,value} of assignments) {
+        fieldState(section,field,variant).draft[field.id] = value;
+        if (section.meta.variant?.field === field.id) section.selected = value;
+    }
+    return ignored;
+}
+function exportSettings() {
+    if (!settingsReady || settingsBusy || !confirm(lang('settings_export_confirm'))) return;
+    const data = Object.create(null), variants = Object.create(null);
+    function entries(section, variant, scopedOnly) {
+        const values = sectionValues(section,variant);
+        return section.fields.filter(field => editable(field) && !field.secret && field.type !== 'pswd' &&
+            (!scopedOnly || field.scoped) && available(field,values) && fieldValid(field,values[field.id],{},false,true))
+            .map(field => ({id:field.id,val:values[field.id]}));
+    }
+    for (const section of sections) {
+        data[section.id] = entries(section,section.selected,false);
+        if (section.meta.variant) variants[section.id] = Object.fromEntries([...section.variants.keys()]
+            .filter(variant => variant !== section.selected).map(variant => [variant,entries(section,variant,true)]));
+    }
+    if (Object.keys(variants).length) data._variants = variants;
+    download_file('settings.conf',data);
+}
+
 function drawButtons() {
     const root = _('sett_btns'); root.replaceChildren();
     const file = element('input'); file.type = 'file'; file.accept = '.conf,.json'; file.id = 'import_settings';
-    file.addEventListener('change', async () => {
+    file.addEventListener('change',async () => {
         if (!file.files[0] || settingsBusy) return;
         setBusy(true);
         try {
             if (file.files[0].size > 16384) throw new Error(lang('invalid_file'));
-            const imported = importSettings(JSON.parse(await file.files[0].text()));
-            draft = imported.data; drawSettings(); settingNotice(lang('import_ready') + (imported.ignored ? ' ' + lang('ignored_fields') + ': ' + imported.ignored : ''));
+            const ignored = importSettings(JSON.parse(await file.files[0].text()));
+            drawSettings();
+            settingNotice(lang('import_ready') + (ignored ? ' ' + lang('ignored_fields') + ': ' + ignored : ''));
         } catch (_) { settingNotice(lang('invalid_file')); }
         finally { file.value = ''; setBusy(false); }
     });
     root.appendChild(file);
-    for (const [id,key,fn] of [
+    for (const [id,key,action] of [
         ['save_settings','save',save],
-        ['reload_settings','read_settings',() => { if (!settingsReady || confirm(lang('reload_confirm'))) load().catch(() => {}); }],
+        ['reload_settings','read_settings',() => { if (!hasChanges() || confirm(lang('reload_confirm'))) load().catch(() => {}); }],
         ['load_settings_file','import_settings_label',() => file.click()],
         ['export_settings','export_settings_label',exportSettings], ['reset_device','reset',reset]
-    ]) { const button = element('button', lang(key)); button.id = id; button.addEventListener('click',fn); root.appendChild(button); }
-    updateButtons();
+    ]) {
+        const button = element('button',lang(key)); button.id = id; button.type = 'button';
+        button.addEventListener('click',action); root.appendChild(button);
+    }
+    updateControls();
 }
 async function load() {
     if (settingsBusy) return;
-    settingsReady = false; setBusy(true); drawButtons(); showMessage('loading');
+    setBusy(true); drawButtons(); showMessage('loading');
     try {
         const nextSchema = validateSchema(await apiGetJson('sett_menu.json'));
-        const next = {};
-        for (const group of sections) {
-            const data = await apiGetJson('sett_' + group + '.json');
-            if (!isObject(data)) throw new Error(lang('invalid_response'));
-            next[group] = {};
-            for (const id of fieldIds[group]) {
-                if (!own(data,id) || !checkValueType(group,id,data[id])) throw new Error(lang('invalid_response'));
-                next[group][id] = data[id];
-            }
-        }
-        schema = nextSchema; baseline = cloneSettings(next); draft = next; settingsReady = true;
-        // Reload is a RAM snapshot, not evidence that a previous NVS save succeeded.
-        drawSettings(); settingNotice(persistencePending ? lang('persistence_unknown') : ''); showMessage('connected');
-        await loadMqtt();
+        const next = [];
+        for (const id of nextSchema.menu[0].val) next.push(await loadSection(id,nextSchema));
+        schema = nextSchema; sections = next; settingsReady = true;
+        drawSettings(); startPolling();
+        settingNotice(persistencePending ? lang('persistence_unknown') : '');
+        showMessage('connected');
     } catch (error) {
-        _('settingsList').replaceChildren(); settingNotice(lang('settings_load_failed')); showMessage('disconnected'); throw error;
-    } finally { setBusy(false); }
-}
-
-let mqttTimer;
-async function loadMqtt() {
-    const form = _('mqttForm');
-    if (!form) return;
-    const profile = _('mqttProfile'), status = _('mqttStatus');
-    function render(data) {
-        status.textContent = `${data.device_id} · ${lang('mqtt_' + data.status.toLowerCase())}` +
-            (data.status === 'ERROR' && data.error ? ' · ' + lang('mqtt_reason_' + data.error) : '');
-    }
-    async function read(useActive) {
-        const selected = profile.value;
-        const data = await apiGetJson('mqtt.json' + (useActive ? '' : '?profile=' + selected));
-        if (!useActive && profile.value !== selected) return;
-        if (useActive) profile.value = data.profile;
-        _('mqttEnabled').checked = data.enabled;
-        _('mqttCustom').hidden = profile.value === 'rocket';
-        _('mqttRocket').hidden = profile.value !== 'rocket';
-        _('mqttHost').value = data.host;
-        _('mqttPort').value = data.port;
-        _('mqttTopic').value = data.base_topic;
-        _('mqttUsername').value = data.username;
-        _('mqttPassword').value = '';
-        _('mqttPassword').placeholder = data.password_set ? '••••••' : '';
-        _('mqttClear').checked = false;
-        render(data);
-    }
-    function failed() { status.textContent = lang('request_failed'); }
-    profile.onchange = () => read(false).catch(failed);
-    form.onsubmit = async event => {
-        event.preventDefault();
-        const values = {enabled: _('mqttEnabled').checked, profile: profile.value, username: _('mqttUsername').value};
-        if (profile.value === 'custom') Object.assign(values, {host: _('mqttHost').value, port: _('mqttPort').value, base_topic: _('mqttTopic').value});
-        if (_('mqttClear').checked) values.password = '';
-        else if (_('mqttPassword').value) values.password = _('mqttPassword').value;
-        try {
-            await apiRequest('mqtt.json', {method: 'POST', body: new URLSearchParams(values).toString()});
-            await read(true);
-        } catch (_) { failed(); }
-    };
-    await read(true).catch(failed);
-    clearInterval(mqttTimer);
-    mqttTimer = setInterval(() => {
-        if (!document.hidden && _('mqttSection').open) apiGetJson('mqtt.json').then(render).catch(failed);
-    }, 3000);
-}
-function importSettings(data) {
-    if (!isObject(data)) throw new Error(lang('invalid_file'));
-    const next = cloneSettings(draft); let count = 0, ignored = 0;
-    for (const group of Object.keys(data)) {
-        if (!sections.includes(group)) { ignored++; continue; }
-        if (!Array.isArray(data[group])) throw new Error(lang('invalid_file'));
-        const seen = new Set();
-        for (const field of data[group]) {
-            if (!isObject(field) || typeof field.id !== 'string' || !own(field,'val')) throw new Error(lang('invalid_file'));
-            if (!fieldIds[group].includes(field.id)) { ignored++; continue; }
-            if (seen.has(field.id)) throw new Error(lang('invalid_file'));
-            seen.add(field.id); validateSetting(group,field.id,field.val); next[group][field.id] = field.val; count++;
-        }
-    }
-    if (!count) throw new Error(lang('invalid_file'));
-    return {data:next,ignored};
-}
-function exportSettings() {
-    if (!settingsReady || settingsBusy || !confirm(lang('export_warning'))) return;
-    try {
-        const data = {};
-        for (const group of sections) data[group] = fieldIds[group].map(id => {
-            validateSetting(group,id,draft[group][id]);
-            return {...schema[group].find(f => f.id === id), val:draft[group][id]};
-        });
-        download_file('settings.conf',data);
-    } catch (error) { settingNotice(error.message); }
-}
-async function save() {
-    if (!settingsReady || settingsBusy) return;
-    let changes;
-    try {
-        changes = [];
-        for (const group of sections) for (const id of fieldIds[group]) if (draft[group][id] !== baseline[group][id])
-            changes.push({group,id,value:draft[group][id],command:buildSettingCommand(group,id,draft[group][id])});
-        if (draft.nw.enbl && !draft.nw.ssid) throw new Error(lang('ssid_required'));
-    } catch (error) { settingNotice(error.message); return; }
-    if (!changes.length && !persistencePending) { settingNotice(lang('no_changes')); return; }
-    setBusy(true); showMessage('loading'); let applied = 0;
-    try {
-        for (const change of changes) {
-            // Even a lost response may mean a mutation happened on the device.
-            persistencePending = true;
-            await apiCommand(change.command);
-            baseline[change.group][change.id] = change.value; applied++;
-        }
-        await apiCommand('save settings'); persistencePending = false;
-        settingNotice(lang('settings_saved')); showMessage('connected');
-    } catch (_) {
-        settingNotice(lang('settings_partial') + ' ' + applied + '/' + changes.length + '. ' + lang('persistence_unknown'));
-        showMessage('disconnected');
+        settingNotice(lang('settings_load_failed')); showFailure(error);
+        return false;
     } finally { setBusy(false); }
 }
 async function reset() {
     if (settingsBusy || !settingsReady || !confirm(lang('reset_confirm'))) return;
     setBusy(true);
-    try { await apiCommand('reset'); settingNotice(lang('reset_requested')); }
+    try { await apiCommand(schema.commands.reset); settingNotice(lang('reset_requested')); }
     catch (_) { settingNotice(lang('reset_unknown')); }
     finally { setBusy(false); }
 }

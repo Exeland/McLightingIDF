@@ -28,6 +28,18 @@ extern "C" {
 #define SETTINGS_LANG_COUNT 2
 #define SETTINGS_PROTOCOL_COUNT 3
 
+/* MQTT connection profile (Rocket profile uses its own fixed broker). */
+#define SETTINGS_MQTT_HOST_SZ 254
+#define SETTINGS_MQTT_TOPIC_SZ 129
+#define SETTINGS_MQTT_CRED_SZ 129
+#define SETTINGS_MQTT_CLIENT_ID_SZ 24
+
+enum
+{
+    MQTT_PROFILE_ROCKET,
+    MQTT_PROFILE_CUSTOM
+};
+
 /* Application limits: override with project configuration if needed. */
 #include "../WS2812FX-idf/ws2812fx_modes.h"
 #include "../ws2812/ws2812_config.h"
@@ -77,6 +89,25 @@ typedef struct
     char pswd[SETTINGS_AUTH_PW_SZ];
 } t_settings_auth;
 
+typedef struct
+{
+    char username[SETTINGS_MQTT_CRED_SZ];
+    char password[SETTINGS_MQTT_CRED_SZ];
+} t_settings_mqtt_credentials;
+
+typedef struct
+{
+    bool enabled;
+    int profile;
+    int port;
+    char host[SETTINGS_MQTT_HOST_SZ];
+    char base_topic[SETTINGS_MQTT_TOPIC_SZ];
+    /* One credential pair for both profiles: the profile selects the broker,
+     * not the account. */
+    t_settings_mqtt_credentials credentials;
+    char client_id[SETTINGS_MQTT_CLIENT_ID_SZ];
+} t_settings_mqtt;
+
 typedef struct settings
 {
     int vers;
@@ -88,7 +119,16 @@ typedef struct settings
     t_settings_NW nw;
     t_settings_leds leds;
     t_settings_ledanim leds_anim;
+    t_settings_mqtt mqtt;
 } t_settings;
+
+/* Schema version targeted by the defaults; the NVS layout keeps its own
+ * storage constants in app_storage. */
+#define SETTINGS_DEF_VERS 4
+
+extern const t_settings default_set;
+/* Table-driven value validation: INT/BOOL ranges and NUL-terminated strings. */
+bool settings_validate(const t_settings *settings);
 
 bool settings_auth_password_matches(const char *password);
 bool settings_update_auth_pswd(char *pswd);
@@ -108,6 +148,8 @@ bool settings_update_ledsanim_brght(int brght);
 bool settings_update_ledsanim_speed(int speed);
 bool settings_update_ledsanim(t_settings_ledanim *anim);
 bool settings_update_nw_enable(bool nw_enable);
+/* Replaces the whole MQTT profile block; caller validates the contents. */
+bool settings_update_mqtt(const t_settings_mqtt *mqtt);
 bool settings_save(void);
 
 bool settings_read_nvs(t_settings *set);

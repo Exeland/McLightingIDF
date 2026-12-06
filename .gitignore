@@ -9,3 +9,6 @@
 /user_components/http_app/data/web/
 __pycache__/
 *.py[cod]
+/tests/mqtt_control/broker.local.json
+/tests/mqtt_control/broker.json
+/tests/mqtt_control/broker.example copy.json

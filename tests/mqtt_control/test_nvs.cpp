@@ -3,13 +3,13 @@
 #include <cstring>
 
 #include "esp_partition.h"
-#include "mqtt_settings.h"
+#include "freertos/FreeRTOS.h"
+#include "settings.h"
+#include "app_storage.h"
 #include "nvs.h"
 #include "nvs_test_api.h"
 #include "spi_flash_emulation.h"
 
-extern "C" bool app_storage_lock(void) { return true; }
-extern "C" void app_storage_unlock(void) {}
 extern "C" const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char *)
 {
     return nullptr;
@@ -18,63 +18,139 @@ extern "C" esp_err_t esp_partition_erase_range(const esp_partition_t *, uint32_t
 {
     return ESP_ERR_NOT_SUPPORTED;
 }
+/* Storage lifecycle is not exercised here; the NVS record functions are. */
+extern "C" esp_err_t nvs_flash_init(void) { return ESP_OK; }
+extern "C" esp_err_t nvs_flash_erase(void) { return ESP_OK; }
+extern "C" esp_err_t nvs_sync_create(void) { return ESP_ERR_INVALID_STATE; }
+extern "C" bool nvs_sync_lock(TickType_t ticks) { (void)ticks; return false; }
+extern "C" void nvs_sync_unlock(void) {}
+extern "C" bool nvs_sync_try_free(void) { return false; }
+extern "C" void nvs_sync_free(void) {}
+extern "C" void taskENTER_CRITICAL(void) {}
+extern "C" void taskEXIT_CRITICAL(void) {}
+extern "C" esp_err_t esp_read_mac(uint8_t *mac, int kind)
+{
+    (void)kind;
+    memset(mac, 0x11, 6);
+    return ESP_OK;
+}
+
+/* Seeds a v4 SETT store without the mqtt keys, like a device upgraded from
+ * the pre-unification firmware. */
+static void seed_legacy_store()
+{
+    nvs_handle settings;
+    assert(nvs_open("SETT", NVS_READWRITE, &settings) == ESP_OK);
+    char blob[64] = {};
+    for (unsigned i = 1; i <= 23; ++i) {
+        if (i > 8 && i < 16) continue;
+        char key[5];
+        snprintf(key, sizeof(key), "s%u", i);
+        if (i >= 3 && i <= 7) {
+            /* Match the field sizes: auth 32, ap.ssid 32, ap.pswd 64,
+             * nw.ssid 32, nw.pswd 64. */
+            const size_t size = i == 5 || i == 7 ? 64 : 32;
+            assert(nvs_set_blob(settings, key, blob, size) == ESP_OK);
+        } else {
+            /* Values must pass the schema validation on read. */
+            uint32_t value;
+            switch (i) {
+                case 1: value = 4; break;            /* vers */
+                case 2: value = 1; break;            /* nw_enable */
+                case 8: value = 0; break;            /* protocol */
+                case 16: value = 0; break;           /* lang */
+                case 17: value = 8; break;           /* leds.cnt */
+                case 18: value = 0; break;           /* leds.order */
+                case 19: value = 0; break;           /* anim.mode */
+                case 20: value = 0xFFAA00; break;    /* anim.color */
+                case 21: value = 128; break;         /* anim.speed */
+                case 22: value = 127; break;         /* anim.brght */
+                case 23: value = 0; break;           /* anim.power_off */
+                default: assert(false); value = 0;
+            }
+            assert(nvs_set_u32(settings, key, value) == ESP_OK);
+        }
+    }
+    assert(nvs_commit(settings) == ESP_OK);
+    nvs_close(settings);
+}
+
+namespace legacy_record
+{
+    struct
+    {
+        uint8_t enabled, profile, port_lo, port_hi;
+        char host[254], base_topic[129];
+        struct { char username[129]; char password[129]; } rocket, custom;
+        char client_id[24];
+    } value = {};
+
+    void seed(bool with_client_id)
+    {
+        memset(&value, 0, sizeof(value));
+        value.enabled = 1;
+        value.profile = 0; /* rocket */
+        value.port_lo = 0x63; value.port_hi = 0x07; /* 1891 */
+        strcpy(value.host, "mq.rocket-home.ru");
+        strcpy(value.base_topic, "generic/legacy");
+        strcpy(value.rocket.username, "legacy-user");
+        strcpy(value.rocket.password, "legacy-pass");
+        nvs_handle handle;
+        assert(nvs_open("MQTT_CFG", NVS_READWRITE, &handle) == ESP_OK);
+        const size_t length = with_client_id ? sizeof(value)
+                                             : offsetof(decltype(value), client_id);
+        assert(nvs_set_blob(handle, "v1", &value, length) == ESP_OK);
+        assert(nvs_commit(handle) == ESP_OK);
+        nvs_close(handle);
+    }
+}
 
 int main()
 {
     SpiFlashEmulator flash(4);
     assert(nvs_flash_init_custom("nvs", 0, 4) == ESP_OK);
-    nvs_handle settings, map;
-    assert(nvs_open("SETT", NVS_READWRITE, &settings) == ESP_OK);
-    char blob[824] = {};
-    for (unsigned i = 1; i <= 23; ++i) {
-        if (i > 8 && i < 16) continue;
-        char key[5];
-        snprintf(key, sizeof(key), "s%u", i);
-        if (i >= 3 && i <= 7) assert(nvs_set_blob(settings, key, blob, i < 6 ? 32 : 64) == ESP_OK);
-        else assert(nvs_set_u32(settings, key, i) == ESP_OK);
-    }
-    assert(nvs_commit(settings) == ESP_OK);
-    nvs_close(settings);
-    assert(nvs_open("LED_MAP", NVS_READWRITE, &map) == ESP_OK);
-    assert(nvs_set_blob(map, "map", blob, sizeof(blob)) == ESP_OK && nvs_commit(map) == ESP_OK);
-    mqtt_settings_t config;
-    assert(mqtt_settings_read(&config) == ESP_OK && !config.enabled);
-    memset(config.host, 'x', sizeof(config.host) - 1);
-    memset(config.base_topic, 't', sizeof(config.base_topic) - 1);
-    memset(config.custom.username, 'a', sizeof(config.custom.username) - 1);
-    memset(config.custom.password, 'b', sizeof(config.custom.password) - 1);
-    memset(config.rocket.username, 'c', sizeof(config.rocket.username) - 1);
-    memset(config.rocket.password, 'd', sizeof(config.rocket.password) - 1);
-    config.enabled = true;
-    for (unsigned i = 0; i < 16; ++i) {
-        config.profile = i % 2;
-        config.port = 1883 + i;
-        assert(mqtt_settings_write(&config) == ESP_OK);
-        blob[0] = (char)i;
-        assert(nvs_set_blob(map, "map", blob, sizeof(blob)) == ESP_OK && nvs_commit(map) == ESP_OK);
-    }
-    mqtt_settings_t readback;
-    assert(mqtt_settings_read(&readback) == ESP_OK && readback.enabled && readback.port == config.port);
-    assert(strcmp(readback.custom.password, config.custom.password) == 0);
-    assert(strcmp(readback.rocket.password, config.rocket.password) == 0);
 
-    nvs_handle filler;
-    assert(nvs_open("FILL", NVS_READWRITE, &filler) == ESP_OK);
-    esp_err_t fill_result = ESP_OK;
-    for (unsigned i = 0; i < 512 && fill_result == ESP_OK; ++i) {
-        char key[8];
-        snprintf(key, sizeof(key), "f%u", i);
-        fill_result = nvs_set_u32(filler, key, i);
-    }
-    assert(fill_result == ESP_ERR_NVS_NOT_ENOUGH_SPACE && nvs_commit(filler) == ESP_OK);
-    ++config.port;
-    assert(mqtt_settings_write(&config) == ESP_ERR_NVS_NOT_ENOUGH_SPACE);
-    assert(mqtt_settings_read(&readback) == ESP_OK && readback.port == config.port - 1);
-    nvs_close(filler);
+    /* A pre-unification store: the legacy MQTT profile is carried over. */
+    seed_legacy_store();
+    legacy_record::seed(true);
+    t_settings migrated;
+    bool fresh = true;
+    const esp_err_t read_err = app_storage_read_settings(&migrated, &fresh);
+    assert(read_err == ESP_OK && !fresh);
+    assert(migrated.mqtt.enabled && migrated.mqtt.profile == MQTT_PROFILE_ROCKET &&
+           migrated.mqtt.port == 1891 && !strcmp(migrated.mqtt.host, "mq.rocket-home.ru") &&
+           !strcmp(migrated.mqtt.base_topic, "generic/legacy") &&
+           !strcmp(migrated.mqtt.credentials.username, "legacy-user") &&
+           !migrated.mqtt.client_id[0]);
 
-    assert(mqtt_settings_reset() == ESP_OK && mqtt_settings_read(&readback) == ESP_OK && !readback.enabled);
-    size_t length = sizeof(blob);
-    assert(nvs_get_blob(map, "map", blob, &length) == ESP_OK && length == sizeof(blob) && blob[0] == 15);
-    nvs_close(map);
-    puts("PASS SDK NVS emulation: maximum profiles, replacement, full partition and reset");
+    /* The carried-over profile survives persistence in the unified keys. */
+    assert(app_storage_write_settings(&migrated) == ESP_OK);
+    t_settings readback;
+    assert(app_storage_read_settings(&readback, &fresh) == ESP_OK && !fresh);
+    assert(!memcmp(&readback.mqtt, &migrated.mqtt, sizeof(readback.mqtt)));
+
+    /* A truncated legacy record (written before the client id existed)
+     * imports with an empty client id. */
+    seed_legacy_store();
+    legacy_record::seed(false);
+    assert(app_storage_read_settings(&readback, &fresh) == ESP_OK &&
+           !readback.mqtt.client_id[0] && readback.mqtt.port == 1891);
+
+    /* A device without legacy and unified MQTT records keeps the defaults. */
+    nvs_handle erase;
+    assert(nvs_open("MQTT_CFG", NVS_READWRITE, &erase) == ESP_OK);
+    assert(nvs_erase_key(erase, "v1") == ESP_OK && nvs_commit(erase) == ESP_OK);
+    nvs_close(erase);
+    static const char *const mqtt_keys[] = {"s24", "s25", "s26", "s27", "s28",
+                                            "s29", "s30", "s31"};
+    assert(nvs_open("SETT", NVS_READWRITE, &erase) == ESP_OK);
+    for (const char *key : mqtt_keys)
+        assert(nvs_erase_key(erase, key) == ESP_OK || true);
+    assert(nvs_commit(erase) == ESP_OK);
+    nvs_close(erase);
+    assert(app_storage_read_settings(&readback, &fresh) == ESP_OK &&
+           !readback.mqtt.enabled && readback.mqtt.profile == MQTT_PROFILE_CUSTOM &&
+           readback.mqtt.port == 1883);
+
+    puts("PASS unified settings storage: legacy MQTT migration, truncated record, defaults");
 }

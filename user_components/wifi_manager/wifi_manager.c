@@ -471,7 +471,8 @@ static void wm_reconcile_services(void)
       return;
   }
 
-  if (!wm_ok("HTTP start", http_app_start_checked(want_dns, root)))
+  /* Reclaim idle HTTP sessions in STA mode too when the socket table fills. */
+  if (!wm_ok("HTTP start", http_app_start_checked(true, root)))
     return;
 
   http_running = true;
@@ -653,6 +654,9 @@ static void wm_link_up(system_event_sta_got_ip_t *event)
   if (!sta_allowed ||
       current_mode == WIFI_MODE_AP || event->ip_info.ip.addr == 0)
     return;
+  ESP_LOGI(TAG, "sta ip: " IPSTR ", mask: " IPSTR ", gw: " IPSTR,
+           IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.netmask),
+           IP2STR(&event->ip_info.gw));
   connecting = false;
   retries = 0;
   wm_stop_retry();

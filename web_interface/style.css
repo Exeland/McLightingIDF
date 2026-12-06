@@ -91,6 +91,8 @@ input[type="file"] {position:absolute;width:1px;height:1px;opacity:0;overflow:hi
 .settings-section summary::marker {color:var(--copper)}
 .setting-row {display:grid;grid-template-columns:minmax(82px,0.8fr) minmax(0,1.2fr);gap:4px 8px;align-items:center;padding:8px 10px 0}
 .setting-row:last-child {padding-bottom:10px}
+.setting-row[hidden] {display:none}
+.setting-clear {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px}
 .setting-row label {font-size:12px;font-weight:600;white-space:pre-line;overflow-wrap:anywhere}
 .setting-row small {grid-column:1/-1;color:var(--muted);font-size:11px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere}
 .setting-control {display:flex;gap:4px;align-items:center;min-width:0}

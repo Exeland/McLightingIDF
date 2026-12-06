@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Created by: xdavidhu
-# Refactored for McLightingIDF.
+#
+# File: webConverter.py
+# Description: Web resource compression and C source generation.
+#
+# Original author: xdavidhu
+# Modified by: K. V. Nikitin (Exeland Labs)
+#
+# Copyright (c) 2026 K. V. Nikitin
+# Contact: exeland86@gmail.com
+# Website: https://exeland.ru
+#
+# Last modified: 2026-12-01
 
 import argparse
 import gzip

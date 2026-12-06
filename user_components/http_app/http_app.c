@@ -29,7 +29,7 @@
 #include "../settings/settings.h"
 #include "../mqtt_control/mqtt_control.h"
 #include "../mqtt_control/mqtt_service.h"
-#include "../mqtt_control/mqtt_settings.h"
+#include "../settings/mqtt_settings.h"
 #include "../ota_http_updater/ota_http_updater.h"
 #include "http_led_map.h"
 
@@ -743,8 +743,8 @@ static bool mqtt_form_value(char *out, size_t capacity, const char *encoded)
 
 static bool mqtt_form_parse(char *form, mqtt_settings_t *cfg)
 {
-  char *values[7] = {0};
-  const char *const keys[] = {"enabled", "profile", "host", "port", "base_topic", "username", "password"};
+  const char *const keys[] = {"enabled", "profile", "host", "port", "base_topic", "username", "password", "client_id"};
+  char *values[ARRAY_SIZE(keys)] = {0};
   char *cursor = form;
   while (cursor && *cursor) {
     char *next = strchr(cursor, '&');
@@ -765,9 +765,10 @@ static bool mqtt_form_parse(char *form, mqtt_settings_t *cfg)
   if (!strcmp(values[1], "custom")) cfg->profile = MQTT_PROFILE_CUSTOM;
   else if (!strcmp(values[1], "rocket")) cfg->profile = MQTT_PROFILE_ROCKET;
   else return false;
-  mqtt_credentials_t *cred = cfg->profile == MQTT_PROFILE_ROCKET ? &cfg->rocket : &cfg->custom;
+  mqtt_credentials_t *cred = &cfg->credentials;
   if (values[5] && !mqtt_form_value(cred->username, sizeof(cred->username), values[5])) return false;
   if (values[6] && !mqtt_form_value(cred->password, sizeof(cred->password), values[6])) return false;
+  if (values[7] && !mqtt_form_value(cfg->client_id, sizeof(cfg->client_id), values[7])) return false;
   if (cfg->profile == MQTT_PROFILE_ROCKET) return !values[2] && !values[3] && !values[4];
   if (values[2] && !mqtt_form_value(cfg->host, sizeof(cfg->host), values[2])) return false;
   if (values[4] && !mqtt_form_value(cfg->base_topic, sizeof(cfg->base_topic), values[4])) return false;
@@ -836,7 +837,7 @@ static esp_err_t http_mqtt_get(httpd_req_t *req)
     else { free(cfg); return httpd_resp_send_404(req); }
   }
   (void)mqtt_service_device_id(device);
-  const mqtt_credentials_t *cred = rocket ? &cfg->rocket : &cfg->custom;
+  const mqtt_credentials_t *cred = &cfg->credentials;
   char prefix[235];
   int n = snprintf(prefix, sizeof(prefix), "{\"enabled\":%s,\"profile\":\"%s\",\"status\":\"%s\",\"error\":\"%s\","
                    "\"device_id\":\"%s\",\"password_set\":%s,\"port\":%u,\"username\":",
@@ -851,6 +852,8 @@ static esp_err_t http_mqtt_get(httpd_req_t *req)
       mqtt_send_string(req, rocket ? "" : cfg->host) == ESP_OK &&
       httpd_resp_send_chunk(req, ",\"base_topic\":", sizeof(",\"base_topic\":") - 1) == ESP_OK &&
       mqtt_send_string(req, rocket ? "" : cfg->base_topic) == ESP_OK &&
+      httpd_resp_send_chunk(req, ",\"client_id\":", sizeof(",\"client_id\":") - 1) == ESP_OK &&
+      mqtt_send_string(req, cfg->client_id) == ESP_OK &&
       httpd_resp_send_chunk(req, "}", 1) == ESP_OK)
     err = httpd_resp_send_chunk(req, NULL, 0);
   free(cfg);
@@ -1053,7 +1056,7 @@ static esp_err_t http_app_register_uri_routes(void)
   route.method = HTTP_POST;
   route.handler = http_control_post;
   if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
-  route.uri = CONFIG_WEBAPP_LOCATION "mqtt.json";
+  route.uri = CONFIG_WEBAPP_LOCATION "sett_mqtt.json";
   route.handler = http_mqtt_post;
   if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
   route.method = HTTP_GET;

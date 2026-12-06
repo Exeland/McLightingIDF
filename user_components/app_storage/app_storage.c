@@ -8,36 +8,47 @@
 #include "nvs_flash.h"
 #include "nvs_sync.h"
 #include "../settings/settings.h"
+#include "../settings/mqtt_settings.h"
 
 #define MAP_NAMESPACE "LED_MAP"
 #define MAP_KEY "map"
 
-/* Configuration and persistent schema. Do not change existing NVS keys/types
- * or the version without an explicit migration. Version is written last. */
-#define DEF_SETT_VERS 4
-#define DEF_AUTH_PASS "12345678"
+/* Persistent NVS schema. Defaults and value ranges live in the settings
+ * component; here only the key mapping and the storage encoding. Do not
+ * change existing NVS keys/types or the version without an explicit
+ * migration. Version is written last. Add-only key growth (the mqtt block)
+ * stays on this version: readers tolerate the absent keys and keep their
+ * defaults. */
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define MAX_SIZE(a, b) ((a) > (b) ? (a) : (b))
-#define SETTINGS_STRING_CAP MAX_SIZE(SETTINGS_AUTH_PW_SZ, MAX_SIZE(SETTINGS_SSID_MAX_SZ, SETTINGS_PW_MAX_SZ))
+#define SETTINGS_STRING_CAP MAX_SIZE(SETTINGS_AUTH_PW_SZ, MAX_SIZE(SETTINGS_SSID_MAX_SZ, MAX_SIZE(SETTINGS_PW_MAX_SZ, SETTINGS_MQTT_HOST_SZ)))
 
-/* X(kind, member, NVS key, default, min, max) */
-#define SETTINGS_FIELDS(X)                                                      \
-    X(STR, auth.pswd, "s3", DEF_AUTH_PASS, 0, 0)                                \
-    X(STR, ap.ssid, "s4", CONFIG_DEFAULT_AP_SSID, 0, 0)                         \
-    X(STR, ap.pswd, "s5", CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                     \
-    X(STR, nw.ssid, "s6", CONFIG_DEFAULT_AP_SSID, 0, 0)                         \
-    X(STR, nw.pswd, "s7", CONFIG_DEFAULT_AP_PASSWORD, 0, 0)                     \
-    X(BOOL, nw_enable, "s2", false, 0, 1)                                       \
-    X(INT, protocol, "s8", SETTINGS_PROTO_NONE, 0, SETTINGS_PROTOCOL_COUNT - 1) \
-    X(INT, lang, "s16", SETTINGS_LANG_RU, 0, SETTINGS_LANG_COUNT - 1)           \
-    X(INT, leds.cnt, "s17", 8, 1, SETTINGS_LED_COUNT_MAX)                       \
-    X(INT, leds.order, "s18", 0, 0, SETTINGS_LED_ORDER_COUNT - 1)               \
-    X(INT, leds_anim.mode, "s19", 0, 0, SETTINGS_ANIM_MODE_MAX)                 \
-    X(INT, leds_anim.color, "s20", 0xFFAA00, 0, 0xFFFFFF)                       \
-    X(INT, leds_anim.speed, "s21", 128, 0, SETTINGS_ANIM_SPEED_MAX)             \
-    X(INT, leds_anim.brght, "s22", 127, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)        \
-    X(INT, leds_anim.power_off, "s23", 0, 0, 1)                                 \
-    X(INT, vers, "s1", DEF_SETT_VERS, DEF_SETT_VERS, DEF_SETT_VERS)
+/* X(kind, member, NVS key) */
+#define SETTINGS_FIELDS(X)                                \
+    X(STR, auth.pswd, "s3")                               \
+    X(STR, ap.ssid, "s4")                                 \
+    X(STR, ap.pswd, "s5")                                 \
+    X(STR, nw.ssid, "s6")                                 \
+    X(STR, nw.pswd, "s7")                                 \
+    X(BOOL, nw_enable, "s2")                              \
+    X(INT, protocol, "s8")                                \
+    X(INT, lang, "s16")                                   \
+    X(INT, leds.cnt, "s17")                               \
+    X(INT, leds.order, "s18")                             \
+    X(INT, leds_anim.mode, "s19")                         \
+    X(INT, leds_anim.color, "s20")                        \
+    X(INT, leds_anim.speed, "s21")                        \
+    X(INT, leds_anim.brght, "s22")                        \
+    X(INT, leds_anim.power_off, "s23")                    \
+    X(STR, mqtt.host, "s24")                              \
+    X(STR, mqtt.base_topic, "s25")                        \
+    X(STR, mqtt.credentials.username, "s26")              \
+    X(STR, mqtt.credentials.password, "s27")              \
+    X(STR, mqtt.client_id, "s28")                         \
+    X(INT, mqtt.profile, "s29")                           \
+    X(INT, mqtt.port, "s30")                              \
+    X(BOOL, mqtt.enabled, "s31")                          \
+    X(INT, vers, "s1")
 
 typedef enum
 {
@@ -52,22 +63,22 @@ typedef struct
     size_t offset;
     size_t size;
     settings_field_kind_t kind;
-    int min;
-    int max;
 } settings_field_t;
 
 /* Constants and tables */
 static const char SETTINGS_TAG[] = "SETT";
 const char *settings_nvs_namespace = "SETT";
 
-#define FIELD_DEFAULT(kind, member, key, value, min, max) .member = value,
-const t_settings default_set = {SETTINGS_FIELDS(FIELD_DEFAULT)};
-#undef FIELD_DEFAULT
-
-#define FIELD_DESCRIPTOR(kind, member, key, value, min, max) \
-    {key, offsetof(t_settings, member), sizeof(((t_settings *)0)->member), FIELD_##kind, min, max},
+#define FIELD_DESCRIPTOR(kind, member, key) \
+    {key, offsetof(t_settings, member), sizeof(((t_settings *)0)->member), FIELD_##kind},
 static const settings_field_t settings_fields[] = {SETTINGS_FIELDS(FIELD_DESCRIPTOR)};
 #undef FIELD_DESCRIPTOR
+
+/* Scratch for string field transfers. read_field/write_field run in the
+ * context of the calling task (HTTP workers have tight stacks), so the
+ * largest-blob buffer is static: every entry point already holds the
+ * storage lock, and statics stay word-aligned for spi_flash_read. */
+static char settings_blob_scratch[SETTINGS_STRING_CAP];
 
 esp_err_t app_storage_init(void)
 {
@@ -89,70 +100,42 @@ void app_storage_unlock(void)
     nvs_sync_unlock();
 }
 
-bool app_storage_settings_valid(const t_settings *set)
-{
-    size_t i;
-    if (set == NULL)
-    {
-        return false;
-    }
-    for (i = 0; i < ARRAY_SIZE(settings_fields); ++i)
-    {
-        const settings_field_t *field = &settings_fields[i];
-        const unsigned char *ptr = (const unsigned char *)set + field->offset;
-        if (field->kind == FIELD_STR)
-        {
-            if (memchr(ptr, '\0', field->size) == NULL)
-            {
-                return false;
-            }
-        }
-        else if (field->kind == FIELD_INT)
-        {
-            int value;
-            memcpy(&value, ptr, sizeof(value));
-            if (value < field->min || value > field->max)
-            {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static esp_err_t read_field(nvs_handle handle, const settings_field_t *field, t_settings *set)
+static esp_err_t read_field(nvs_handle handle, const settings_field_t *field,
+                            t_settings *set, bool *found)
 {
     unsigned char *dst = (unsigned char *)set + field->offset;
     esp_err_t err;
     uint32_t value;
 
+    *found = true;
     if (field->kind == FIELD_STR)
     {
-        char buffer[SETTINGS_STRING_CAP];
         size_t len = field->size;
         const char *end;
-        err = nvs_get_blob(handle, field->key, buffer, &len);
+        err = nvs_get_blob(handle, field->key, settings_blob_scratch, &len);
         if (err != ESP_OK)
         {
+            *found = err != ESP_ERR_NVS_NOT_FOUND;
             return err;
         }
         if (len == 0 || len > field->size)
         {
             return ESP_ERR_INVALID_SIZE;
         }
-        end = memchr(buffer, '\0', len);
+        end = memchr(settings_blob_scratch, '\0', len);
         if (end == NULL)
         {
             return ESP_ERR_INVALID_SIZE;
         }
         memset(dst, 0, field->size);
-        memcpy(dst, buffer, (size_t)(end - buffer));
+        memcpy(dst, settings_blob_scratch, (size_t)(end - settings_blob_scratch));
         return ESP_OK;
     }
 
     err = nvs_get_u32(handle, field->key, &value);
     if (err != ESP_OK)
     {
+        *found = err != ESP_ERR_NVS_NOT_FOUND;
         return err;
     }
     if (field->kind == FIELD_BOOL)
@@ -169,7 +152,9 @@ static esp_err_t read_field(nvs_handle handle, const settings_field_t *field, t_
     else
     {
         int number;
-        if (value > (uint32_t)INT_MAX || value < (uint32_t)field->min || value > (uint32_t)field->max)
+        /* Range validation happens once in settings_validate(); here only
+         * the representation must fit. */
+        if (value > (uint32_t)INT_MAX)
         {
             return ESP_ERR_INVALID_ARG;
         }
@@ -187,12 +172,12 @@ static esp_err_t write_field(nvs_handle handle, const settings_field_t *field,
 
     if (field->kind == FIELD_STR)
     {
-        char buffer[SETTINGS_STRING_CAP];
         size_t len = field->size;
         size_t text_len = strlen((const char *)src);
-        err = nvs_get_blob(handle, field->key, buffer, &len);
+        err = nvs_get_blob(handle, field->key, settings_blob_scratch, &len);
         if (err == ESP_OK && len <= field->size && len > text_len &&
-            memcmp(buffer, src, text_len) == 0 && buffer[text_len] == '\0')
+            memcmp(settings_blob_scratch, src, text_len) == 0 &&
+            settings_blob_scratch[text_len] == '\0')
         {
             return ESP_OK;
         }
@@ -201,9 +186,9 @@ static esp_err_t write_field(nvs_handle handle, const settings_field_t *field,
             return err;
         }
         /* Use the schema size, never the length returned by nvs_get_blob(). */
-        memset(buffer, 0, field->size);
-        memcpy(buffer, src, text_len);
-        err = nvs_set_blob(handle, field->key, buffer, field->size);
+        memset(settings_blob_scratch, 0, field->size);
+        memcpy(settings_blob_scratch, src, text_len);
+        err = nvs_set_blob(handle, field->key, settings_blob_scratch, field->size);
     }
     else
     {
@@ -246,6 +231,7 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
     esp_err_t err;
     uint32_t version;
     size_t i;
+    bool mqtt_found = false;
     t_settings candidate = {0};
     const settings_field_t *version_field = &settings_fields[ARRAY_SIZE(settings_fields) - 1];
 
@@ -257,19 +243,26 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
         return err;
     }
     err = nvs_get_u32(handle, version_field->key, &version);
-    if (err == ESP_OK && version != DEF_SETT_VERS)
+    if (err == ESP_OK && version != SETTINGS_DEF_VERS)
     {
         ESP_LOGE(SETTINGS_TAG, "Unsupported NVS settings version: %lu", (unsigned long)version);
         err = ESP_ERR_INVALID_VERSION;
     }
     if (err == ESP_OK)
     {
+        /* Absent add-only keys keep their schema defaults. */
+        candidate.mqtt = default_set.mqtt;
         candidate.vers = (int)version;
         for (i = 0; i + 1 < ARRAY_SIZE(settings_fields); ++i)
         {
             const settings_field_t *field = &settings_fields[i];
-            err = read_field(handle, field, &candidate);
-            if (err == ESP_ERR_NVS_NOT_FOUND && strcmp(field->key, "s23") == 0)
+            bool found = false;
+            err = read_field(handle, field, &candidate, &found);
+            const bool mqtt_key = field->offset >= offsetof(t_settings, mqtt);
+            if (err == ESP_OK && found && mqtt_key)
+                mqtt_found = true;
+            if (err == ESP_ERR_NVS_NOT_FOUND && !found &&
+                (strcmp(field->key, "s23") == 0 || mqtt_key))
                 err = ESP_OK;
             if (err != ESP_OK)
             {
@@ -278,8 +271,19 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
             }
         }
     }
+    if (err == ESP_OK && !mqtt_found)
+    {
+        /* First boot after unification: carry over the legacy profile.
+         * Static: read_settings holds the storage lock, and the caller's
+         * stack (HTTP worker) is too tight for a ~1 KB member block. */
+        static t_settings_mqtt imported;
+        bool found = false;
+        err = mqtt_settings_import_legacy(&imported, &found);
+        if (err == ESP_OK && found)
+            candidate.mqtt = imported;
+    }
     nvs_close(handle);
-    if (err == ESP_OK && !app_storage_settings_valid(&candidate))
+    if (err == ESP_OK && !settings_validate(&candidate))
     {
         err = ESP_ERR_INVALID_ARG;
     }
@@ -299,7 +303,7 @@ esp_err_t app_storage_write_settings(const t_settings *set)
     uint32_t version;
     const settings_field_t *version_field = &settings_fields[ARRAY_SIZE(settings_fields) - 1];
 
-    if (!app_storage_settings_valid(set))
+    if (!settings_validate(set))
     {
         return ESP_ERR_INVALID_ARG;
     }
@@ -310,7 +314,7 @@ esp_err_t app_storage_write_settings(const t_settings *set)
     }
     /* Do not overwrite another schema version even on explicit save. */
     err = nvs_get_u32(handle, version_field->key, &version);
-    if (err == ESP_OK && version != DEF_SETT_VERS)
+    if (err == ESP_OK && version != SETTINGS_DEF_VERS)
     {
         err = ESP_ERR_INVALID_VERSION;
     }
@@ -346,7 +350,7 @@ esp_err_t app_storage_write_settings(const t_settings *set)
 /* Caller holds the storage lock. Only erase the application settings namespace. */
 esp_err_t app_storage_reset_settings(const t_settings *candidate)
 {
-    if (!app_storage_settings_valid(candidate))
+    if (!settings_validate(candidate))
     {
         return ESP_ERR_INVALID_ARG;
     }

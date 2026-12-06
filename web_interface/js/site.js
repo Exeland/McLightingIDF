@@ -69,7 +69,7 @@ async function loadLang() {
         for (const el of document.querySelectorAll('[data-translate]')) el.textContent = lang(el.dataset.translate);
         if (_('lgpsw')) _('lgpsw').placeholder = lang('password');
         drawmenu();
-        if (typeof load === 'function') await load();
+        if (typeof load === 'function' && await load() === false) return;
         showMessage('connected');
     } catch (_) {
         // Static English labels remain available. Do not fetch nonexistent lang routes.

@@ -35,8 +35,8 @@ static struct {
     bool present;
     size_t size;
     uint32_t scalar;
-    char blob[SETTINGS_PW_MAX_SZ];
-} settings_keys[24];
+    char blob[SETTINGS_MQTT_HOST_SZ]; /* largest settings blob */
+} settings_keys[32];
 static bool settings_namespace;
 static unsigned settings_writes, settings_erases, last_setting_key;
 
@@ -175,6 +175,21 @@ esp_err_t nvs_flash_init(void)
     return ESP_OK;
 }
 
+esp_err_t esp_read_mac(uint8_t *mac, int kind)
+{
+    (void)kind;
+    memset(mac, 0x11, 6);
+    return ESP_OK;
+}
+
+/* No pre-unification MQTT record in this fixture. */
+esp_err_t mqtt_settings_import_legacy(t_settings_mqtt *out, bool *found)
+{
+    (void)out;
+    *found = false;
+    return ESP_OK;
+}
+
 esp_err_t nvs_sync_create(void)
 {
     return ESP_OK;
@@ -216,7 +231,7 @@ esp_err_t nvs_get_blob(nvs_handle handle, const char *key, void *out, size_t *le
     check_nvs();
     if (handle == 3 || handle == 4) {
         unsigned index = setting_key(key);
-        assert(index >= 3 && index <= 7 && out);
+        assert(((index >= 3 && index <= 7) || (index >= 24 && index <= 28)) && out);
         if (!settings_keys[index].present) return ESP_ERR_NVS_NOT_FOUND;
         assert(*length >= settings_keys[index].size);
         *length = settings_keys[index].size;
@@ -244,7 +259,8 @@ esp_err_t nvs_set_blob(nvs_handle handle, const char *key, const void *value, si
     check_nvs();
     if (handle == 4) {
         unsigned index = setting_key(key);
-        assert(index >= 3 && index <= 7 && length <= sizeof(settings_keys[index].blob));
+        assert(((index >= 3 && index <= 7) || (index >= 24 && index <= 28)) &&
+               length <= sizeof(settings_keys[index].blob));
         memcpy(settings_keys[index].blob, value, length);
         settings_keys[index].size = length;
         settings_keys[index].present = true;
@@ -633,12 +649,12 @@ static void test_settings_storage(void)
     custom.leds_anim.power_off = 1;
     memcpy(custom.ap.ssid, "custom", sizeof("custom"));
     assert(app_storage_write_settings(&custom) == ESP_OK);
-    assert(settings_writes == 16 && last_setting_key == 1);
+    assert(settings_writes == 24 && last_setting_key == 1);
     assert(settings_keys[1].scalar == 4 && settings_keys[2].scalar == 0xffff);
     assert(settings_keys[4].size == SETTINGS_SSID_MAX_SZ);
     assert(settings_keys[5].size == SETTINGS_PW_MAX_SZ);
     assert(settings_keys[17].scalar == 17);
-    assert(app_storage_write_settings(&custom) == ESP_OK && settings_writes == 16);
+    assert(app_storage_write_settings(&custom) == ESP_OK && settings_writes == 24);
     assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
     assert(result.nw_enable && result.leds.cnt == 17 && strcmp(result.ap.ssid, "custom") == 0);
     assert(result.leds_anim.power_off == 1);
@@ -651,9 +667,9 @@ static void test_settings_storage(void)
     settings_keys[1].scalar = 5;
     assert(app_storage_read_settings(&result, &fresh) == ESP_ERR_INVALID_VERSION && !fresh);
     assert(result.leds.cnt == 17);
-    assert(app_storage_write_settings(&custom) == ESP_ERR_INVALID_VERSION && settings_writes == 16);
+    assert(app_storage_write_settings(&custom) == ESP_ERR_INVALID_VERSION && settings_writes == 24);
     assert(app_storage_reset_settings(&default_set) == ESP_OK);
-    assert(settings_erases == 1 && settings_writes == 32 && last_setting_key == 1);
+    assert(settings_erases == 1 && settings_writes == 48 && last_setting_key == 1);
     assert(app_storage_read_settings(&result, &fresh) == ESP_OK && !fresh);
     assert(result.leds.cnt == default_set.leds.cnt && !result.nw_enable);
     app_storage_unlock();

@@ -1,0 +1,13 @@
+{
+  "menu": [{"html":"menu","id":"sett","val":["test_device"]}],
+  "meta": {"test_device":{"load":{"url":"sett_fixture.json"},"save":{"transport":"form","url":"sett_fixture.json","include":[]}}},
+  "commands": {"persist":"save settings","reset":"reset"},
+  "test_device": [
+    {"html":"inpt","id":"tag","type":"txt","val":"","label":"Tag","maxBytes":5},
+    {"html":"inpt","id":"level","type":"num","val":2,"label":"Level","min":0,"max":10,"step":2},
+    {"html":"inpt","id":"gate","type":"chbx","val":false,"label":"Gate"},
+    {"html":"sel","id":"style","val":"a","opt":["a","b"],"label":"Style"},
+    {"html":"inpt","id":"details","type":"txt","val":"","label":"Details","visibleIf":{"gate":true},"enabledIf":{"style":"b"}},
+    {"html":"value","id":"version","label":"Version"}
+  ]
+}

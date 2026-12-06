@@ -8,7 +8,7 @@
             "args": [
                 "all",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched"
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
@@ -40,7 +40,7 @@
             "args": [
                 "clean",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched"
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
@@ -71,7 +71,7 @@
                 "${workspaceFolder}\\..\\esp8266\\scripts\\run.sh",
                 "menuconfig",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched"
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
@@ -102,7 +102,7 @@
             "args": [
                 "flash",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {
@@ -129,7 +129,7 @@
             "args": [
                 "monitor",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {
@@ -157,7 +157,7 @@
                 "flash",
                 "monitor",
                 "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-patched",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {

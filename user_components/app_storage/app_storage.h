@@ -11,7 +11,6 @@ extern "C" {
 #endif
 
 struct settings;
-extern const struct settings default_set;
 
 typedef enum {
     APP_STORAGE_KEY_UNKNOWN,
@@ -25,7 +24,6 @@ esp_err_t app_storage_prepare(void);
 bool app_storage_lock(void);
 void app_storage_unlock(void);
 
-bool app_storage_settings_valid(const struct settings *settings);
 /* The caller holds the storage lock for the following operations. */
 esp_err_t app_storage_read_settings(struct settings *settings, bool *fresh);
 esp_err_t app_storage_write_settings(const struct settings *settings);
