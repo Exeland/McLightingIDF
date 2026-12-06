@@ -21,8 +21,8 @@ HEAD не изменился: `df908cb` (коммиты по задаче не �
 | `user_components/mqtt_control/mqtt_control.c/.h` | Оба диалекта в одном модуле: custom-парсер/формат + Rocket-адаптер (строгий парсер `/set`, форматер снимка, `/get`-матчер, преобразования яркости, таблицы программ и `work_speed`); оба парсера — shell-стиль: таблица `{key, field, scanner}` + `for`; `mqtt_rocket.c/.h` удалены (API включён в `mqtt_control.h`) |
 | `user_components/mqtt_control/mqtt_json.h` | Общий JSON-сканер обоих диалектов (ws/take/name/num/rgb/onoff, header-only static inline) |
 | `tests/mqtt_control/test_rocket.c` | HOST-тесты адаптера (§15) |
-| `ROCKET-HOME_SETUP.md` | Инструкция подключения (§18) |
-| `ROCKET-HW-001.md` | Процедура аппаратных испытаний (§17) |
+| `docs/ROCKET-HOME_SETUP.md` | Инструкция подключения (§18) |
+| `docs/procedures/ROCKET-HW-001.md` | Процедура аппаратных испытаний (§17) |
 
 ### Перенос настроек (дополнение владельца)
 
@@ -187,7 +187,7 @@ IDF_PATH=.scratch/memory-001a-fix/sdk CC=clang CXX=clang++ \
 
 ## 14. Процедура ROCKET-HW-001
 
-Подготовлена в `ROCKET-HW-001.md`: RHW-01–RHW-19, особое внимание прежней
+Подготовлена в `docs/procedures/ROCKET-HW-001.md`: RHW-01–RHW-19, особое внимание прежней
 ошибке «Потеря связи», автопубликации снимка после соединения и отмене
 ручных публикаций через MQTT Explorer. Аппаратная прошивка не выполнялась.
 
