@@ -24,8 +24,15 @@ function updateColorForm() {
     marker.style.left = (50 + 100*radius*Math.cos(angle)/canvas.width) + '%';
     marker.style.top = (50 + 100*radius*Math.sin(angle)/canvas.height) + '%';
 }
-function selectColor(color) { setColor(color); updateColorForm(); }
+function updateColorAvailability() {
+    canvas.setAttribute('aria-disabled', String(!devLightOn));
+    if (!devLightOn) activePointer = null;
+    rgbIds.forEach(id => { _(id).disabled = !devLightOn; });
+    for (const button of _('colorPalette').children) button.disabled = !devLightOn;
+}
+function selectColor(color) { setColor(color); updateModePage(); }
 function pickColor(event) {
+    if (!devLightOn) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
@@ -48,15 +55,15 @@ function drawWheel() {
     // The exact centre is white even when a CSS-scaled pointer lands on an adjacent pixel.
     context.fillStyle = 'white'; context.fillRect(x-2,y-2,4,4);
     rgbIds.forEach((id, i) => {
-        const input = _(id); input.disabled = false;
+        const input = _(id);
         input.addEventListener('change', () => {
             if (!byteValue(input.valueAsNumber)) { input.value = devColor[i]; return; }
-            setChannel(i, input.valueAsNumber); input.value = devColor[i]; updateColorForm();
+            setChannel(i, input.valueAsNumber); input.value = devColor[i]; updateModePage();
         });
         input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
     });
     canvas.addEventListener('pointerdown', e => {
-        if (activePointer !== null || e.button !== 0) return;
+        if (!devLightOn || activePointer !== null || e.button !== 0) return;
         activePointer = e.pointerId; canvas.setPointerCapture(e.pointerId); pickColor(e);
     });
     canvas.addEventListener('pointermove', e => { if (e.pointerId === activePointer) pickColor(e); });
@@ -70,4 +77,3 @@ function drawWheel() {
         root.appendChild(button);
     }
 }
-async function load() { await refreshValues(); drawWheel(); updateColorForm(); startStatePolling(updateColorForm); }

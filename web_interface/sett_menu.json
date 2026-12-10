@@ -93,7 +93,7 @@
       "label": "setting_name_sys_led_cnt",
       "description": "setting_desc_sys_led_cnt",
       "min": 1,
-      "max": 384,
+      "max": "WS2812_MAX_LEDS",
       "step": 1
     },
     {
@@ -118,11 +118,13 @@
       "html": "menu",
       "id": "sett",
       "val": [
-        "auth",
-        "ap",
-        "nw",
-        "mqtt",
-        "sys"
+        {"id":"auth","section":"auth","open":false},
+        {"id":"ap","section":"ap","open":false},
+        {"id":"nw","section":"nw","open":false},
+        {"id":"mqtt","section":"mqtt","open":false},
+        {"id":"leds","section":"sys","label":"map_leds","fields":["led_cnt","led_order"],"open":false},
+        {"id":"map_editor","view":"led_map","label":"map_title","description":"map_description"},
+        {"id":"sys","section":"sys","fields":["lang"],"open":false}
       ]
     }
   ],
@@ -132,7 +134,9 @@
         "url": "sett_auth.json"
       },
       "save": {
-        "transport": "command"
+        "transport": "form",
+        "url": "sett_auth.json",
+        "include": []
       }
     },
     "ap": {
@@ -140,7 +144,9 @@
         "url": "sett_ap.json"
       },
       "save": {
-        "transport": "command"
+        "transport": "form",
+        "url": "sett_ap.json",
+        "include": []
       }
     },
     "nw": {
@@ -148,7 +154,9 @@
         "url": "sett_nw.json"
       },
       "save": {
-        "transport": "command"
+        "transport": "form",
+        "url": "sett_nw.json",
+        "include": []
       }
     },
     "sys": {
@@ -156,7 +164,9 @@
         "url": "sett_sys.json"
       },
       "save": {
-        "transport": "command"
+        "transport": "form",
+        "url": "sett_sys.json",
+        "include": []
       }
     },
     "mqtt": {
@@ -179,7 +189,6 @@
     }
   },
   "commands": {
-    "persist": "save settings",
     "reset": "reset"
   },
   "mqtt": [

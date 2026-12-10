@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#FAF8F5">
+    <title>McLighting · LED Map</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="js/site.js"></script>
+    <script defer src="js/ledmap.js"></script>
+</head>
+<body data-page="ledmap" onload="loadLang()">
+<div class="app">
+    <header class="site-header"><div id="status" role="status" aria-live="polite"></div><div id="menuList"></div></header>
+    <main class="container map-editor" id="ledMapView" hidden></main>
+    <template id="ledMapTemplate">
+        <div class="map-heading"><button type="button" data-action="back" aria-label="Back">←</button><h1 data-text="map_title"></h1></div>
+        <fieldset class="map-fields" disabled>
+            <div class="map-tools">
+                <div class="map-tool-group" role="group" data-title="map_tools_edit">
+                    <button type="button" data-tool="select"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 3l15 10-7 1-3 7z"/></svg><span data-text="map_select"></span></button>
+                    <button type="button" data-tool="pencil"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20l5-1L20 8l-4-4L5 15z M13 7l4 4"/></svg><span data-text="map_pencil"></span></button>
+                    <button type="button" data-tool="eraser"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 14l9-10a2 2 0 013 0l6 6a2 2 0 010 3l-7 7H8z M7 10l10 9 M14 20h8"/></svg><span data-text="map_eraser"></span></button>
+                </div>
+                <div class="map-tool-group" role="group" data-title="map_lines">
+                    <button type="button" data-action="lines" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 16l4-8m3-1l4 6 M4 17a2 2 0 104 0 2 2 0 00-4 0z M10 6a2 2 0 104 0 2 2 0 00-4 0z M17 15a2 2 0 104 0 2 2 0 00-4 0z"/></svg><span data-text="map_lines"></span></button>
+                </div>
+                <div class="map-tool-group" role="group" data-title="map_tools_history">
+                    <button type="button" data-action="undo" disabled><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5l-5 5 5 5 M3 10h11a5 5 0 010 10"/></svg><span data-text="map_undo"></span></button>
+                    <button type="button" data-action="redo" disabled><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 5l5 5-5 5 M21 10H10a5 5 0 000 10"/></svg><span data-text="map_redo"></span></button>
+                </div>
+            </div>
+            <div class="map-dimensions">
+                <label><span data-text="map_width"></span><input name="width" type="number" min="1" max="256"></label>
+                <label><span data-text="map_height"></span><input name="height" type="number" min="1" max="256"></label>
+            </div>
+            <div class="map-viewport" role="group" data-title="map_viewport">
+                <button type="button" data-action="zoom-out" data-title="map_zoom_out"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button>
+                <output data-role="zoom" data-title="map_zoom">100%</output>
+                <button type="button" data-action="zoom-in" data-title="map_zoom_in"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14 M12 5v14"/></svg></button>
+                <button type="button" data-action="fit" data-title="map_fit"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5 M9 9h6v6H9z"/></svg></button>
+                <button type="button" data-action="hand" data-title="map_hand" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 13V6a1.5 1.5 0 013 0v5-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v6-3a1.5 1.5 0 013 0v6a6 6 0 01-6 6h-2a6 6 0 01-5-3l-3-4a1.5 1.5 0 012-2l2 2"/></svg></button>
+                <button type="button" data-action="full" data-title="map_full" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5"/></svg></button>
+                <button type="button" data-action="identify" data-title="map_identify" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v4m0 10v4M3 12h4m10 0h4 M12 8a4 4 0 100 8 4 4 0 000-8z"/></svg><span data-text="map_identify"></span></button>
+            </div>
+            <div class="map-readouts" data-role="identify-bar" hidden>
+                <output data-role="identify" aria-live="polite"></output>
+                <button type="button" data-action="blackout" data-text="map_blackout" hidden></button>
+            </div>
+            <div class="map-canvas-region"><canvas tabindex="0" data-title="map_grid"></canvas></div>
+            <div class="map-selection">
+                <output data-role="assigned"></output>
+                <label><span data-text="map_next_number"></span><input name="next" type="number" min="1" max="128"></label>
+                <output data-role="number-state" aria-live="polite" hidden></output>
+            </div>
+            <section class="settings-section map-cell" aria-labelledby="map-cell-heading">
+                <h2 id="map-cell-heading" data-role="cell-position" aria-live="polite"></h2>
+                <div class="map-cell-body" data-role="cell" hidden>
+                    <div class="map-cell-assignments" role="group" data-title="map_cell_assigned" data-role="cell-assigned"></div>
+                    <div class="map-cell-actions">
+                        <button type="button" data-action="cell-find" data-text="map_cell_find"></button>
+                        <button type="button" data-action="cell-remove" data-text="map_cell_remove"></button>
+                    </div>
+                    <div class="map-cell-free">
+                        <label><span data-text="map_cell_free"></span><select name="cellFree"></select></label>
+                        <button type="button" data-action="cell-add" data-text="map_cell_add"></button>
+                    </div>
+                </div>
+            </section>
+            <details class="settings-section"><summary data-text="map_generate"></summary>
+                <div class="map-panel">
+                    <label><span data-text="map_shape"></span><select name="shape"><option value="rect" data-text="map_rect"></option><option value="line" data-text="map_line"></option><option value="circle" data-text="map_circle"></option></select></label>
+                    <label><span data-text="map_width"></span><input name="genWidth" type="number" min="1" max="256"></label>
+                    <label><span data-text="map_height"></span><input name="genHeight" type="number" min="1" max="256"></label>
+                    <label><span data-text="map_order"></span><select name="order"></select></label>
+                    <button type="button" data-action="preview" data-text="map_preview"></button>
+                    <button type="button" class="primary" data-action="generate" data-text="map_apply"></button>
+                </div>
+            </details>
+            <details class="settings-section"><summary data-text="map_transfer"></summary>
+                <div class="map-panel"><input name="import" type="file" accept=".bin,application/octet-stream" hidden>
+                    <button type="button" data-action="import" data-text="map_import"></button>
+                    <button type="button" data-action="export" data-text="map_export"></button>
+                    <button type="button" data-action="copy" data-text="map_copy"></button>
+                    <textarea name="json" rows="4" readonly hidden aria-label="JSON"></textarea>
+                </div>
+            </details>
+        </fieldset>
+        <details class="settings-section"><summary data-text="map_manage"></summary>
+            <div class="map-panel"><button type="button" data-action="new" data-needs-map data-text="map_new"></button>
+                <button type="button" data-action="read" data-text="map_read"></button>
+                <button type="button" data-action="clear" data-needs-map data-text="map_clear"></button>
+                <button type="button" class="danger" data-action="delete" data-text="map_delete" disabled></button></div>
+        </details>
+        <p data-role="notice" role="status" aria-live="polite"></p><output data-role="draft"></output>
+        <div class="map-actions"><button type="button" class="primary" data-action="save" data-needs-map data-text="save"></button><button type="button" data-action="cancel" data-text="map_cancel"></button></div>
+        <dialog><p data-text="map_leave_question"></p><div class="map-panel"><button type="button" data-action="leave-save" data-text="map_save_exit"></button><button type="button" data-action="leave-discard" data-text="map_discard"></button><button type="button" data-action="leave-cancel" data-text="map_cancel"></button></div></dialog>
+    </template>
+    <footer class="site-footer"><span>© Exeland Labs</span><span id="logoutSlot"></span></footer>
+</div>
+</body>
+</html>

@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -42,7 +43,7 @@ enum
     X(SETTINGS_TYPE_BOOL, nw_enable, false, 0, 1)                                             \
     X(SETTINGS_TYPE_INT, protocol, SETTINGS_PROTO_NONE, 0, SETTINGS_PROTOCOL_COUNT - 1)       \
     X(SETTINGS_TYPE_INT, lang, SETTINGS_LANG_RU, 0, SETTINGS_LANG_COUNT - 1)                  \
-    X(SETTINGS_TYPE_INT, leds.cnt, 8, 1, SETTINGS_LED_COUNT_MAX)                              \
+    X(SETTINGS_TYPE_INT, leds.cnt, 8, 1, WS2812_MAX_LEDS)                                    \
     X(SETTINGS_TYPE_INT, leds.order, 0, 0, SETTINGS_LED_ORDER_COUNT - 1)                      \
     X(SETTINGS_TYPE_INT, leds_anim.mode, 0, 0, SETTINGS_ANIM_MODE_MAX)                        \
     X(SETTINGS_TYPE_INT, leds_anim.color, 0xFFAA00, 0, 0xFFFFFF)                              \
@@ -255,7 +256,7 @@ DEFINE_STRING_SETTER(settings_update_nw_pswd, nw.pswd)
 DEFINE_INT_SETTER(settings_update_protocol, protocol, 0, SETTINGS_PROTOCOL_COUNT - 1)
 DEFINE_INT_SETTER(settings_update_lang, lang, 0, SETTINGS_LANG_COUNT - 1)
 DEFINE_INT_SETTER(settings_update_leds_order, leds.order, 0, SETTINGS_LED_ORDER_COUNT - 1)
-DEFINE_INT_SETTER(settings_update_leds_cnt, leds.cnt, 1, SETTINGS_LED_COUNT_MAX)
+DEFINE_INT_SETTER(settings_update_leds_cnt, leds.cnt, 1, WS2812_MAX_LEDS)
 DEFINE_INT_SETTER(settings_update_ledsanim_mode, leds_anim.mode, 0, SETTINGS_ANIM_MODE_MAX)
 DEFINE_INT_SETTER(settings_update_ledsanim_color, leds_anim.color, 0, 0xFFFFFF)
 DEFINE_INT_SETTER(settings_update_ledsanim_speed, leds_anim.speed, 0, SETTINGS_ANIM_SPEED_MAX)
@@ -430,6 +431,35 @@ char *settings_lang_val_get(int index)
 bool settings_save(void)
 {
     return settings_write_nvs(settings_get());
+}
+
+esp_err_t settings_commit_fields(t_settings *patch, const settings_field_span_t *fields, size_t count)
+{
+    if (!patch || !fields || !count) return ESP_ERR_INVALID_ARG;
+    for (size_t i = 0; i < count; ++i)
+        if (fields[i].offset >= sizeof(t_settings) || fields[i].size > sizeof(t_settings) - fields[i].offset)
+            return ESP_ERR_INVALID_ARG;
+    if (!app_storage_lock()) return ESP_ERR_INVALID_STATE;
+    t_settings *next = malloc(sizeof(*next));
+    if (!next) {
+        app_storage_unlock();
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (settings_snapshot(next)) {
+        for (size_t i = 0; i < count; ++i)
+            memcpy((char *)next + fields[i].offset, (const char *)patch + fields[i].offset, fields[i].size);
+        err = settings_validate(next) ? app_storage_write_settings(next) : ESP_ERR_INVALID_ARG;
+        if (err == ESP_OK) {
+            taskENTER_CRITICAL();
+            for (size_t i = 0; i < count; ++i)
+                memcpy((char *)&settings_storage + fields[i].offset, (const char *)next + fields[i].offset, fields[i].size);
+            taskEXIT_CRITICAL();
+        }
+    }
+    free(next);
+    app_storage_unlock();
+    return err;
 }
 
 bool settings_init(void)

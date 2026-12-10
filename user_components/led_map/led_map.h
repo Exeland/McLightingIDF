@@ -42,6 +42,7 @@ typedef enum {
 typedef struct {
     led_map_key_state_t key_state;
     bool active;
+    bool automatic; /* True only for a loaded AUTO map. */
     uint16_t count;
     uint16_t assigned;
     uint16_t version;
@@ -64,10 +65,12 @@ esp_err_t led_map_decode(const uint8_t *blob, size_t length, led_map_t *map);
 /* Active-map operations are for task context only. Storage operations must
  * be called without holding the storage lock. Init follows storage setup.
  * The active state and its mutex are allocated once and live until reboot.
- * A load error is returned once, but save and clear remain available if
+ * The supplied count is the effective boot-time physical LED count. On
+ * confirmed absence, or when a valid AUTO map has a different count, init
+ * persists a new AUTO map. A load error is returned once, but save and clear remain available if
  * synchronization was initialized. Subsequent init calls return ESP_OK.
  * Storage operations propagate SDK errors and may return ESP_ERR_NO_MEM. */
-esp_err_t led_map_init(void);
+esp_err_t led_map_init(uint16_t led_count);
 /* Keep the candidate unchanged until save returns. */
 esp_err_t led_map_save(const led_map_t *map);
 esp_err_t led_map_clear(void);
@@ -85,6 +88,11 @@ esp_err_t led_map_get_info(led_map_info_t *info);
 /* Returns ESP_ERR_NOT_FOUND when no active map exists. Use one caller-owned
  * snapshot for the whole frame. The output is unchanged on error. */
 esp_err_t led_map_snapshot(led_map_t *map);
+
+/* Copies coordinates and provenance under one lock. NOT_FOUND indicates no
+ * usable map (absent, different count, or no assignments). Errors preserve
+ * both output arguments and must not be treated as absence. */
+esp_err_t led_map_render_snapshot(uint16_t count, led_map_t *map, bool *automatic);
 
 #ifdef __cplusplus
 }

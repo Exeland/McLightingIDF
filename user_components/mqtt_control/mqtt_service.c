@@ -397,8 +397,7 @@ static void serve(esp_mqtt_client_handle_t client, session_t *s, uint32_t revisi
             bool accepted = false;
             if (get_command)
                 accepted = mqtt_rocket_get_request(s->input, (size_t)length);
-            else if (s->rocket ? mqtt_rocket_parse(s->input, (size_t)length, &control)
-                               : mqtt_control_parse(s->input, length, &control))
+            else if (mqtt_control_parse(s->input, (size_t)length, &control))
                 accepted = led_animator_apply_control(&control, &generation, command_generation);
             /* A valid /get or an accepted /set publishes even when nothing
              * changed, as the cloud expects a fresh snapshot either way. */

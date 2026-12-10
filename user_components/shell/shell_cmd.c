@@ -7,6 +7,7 @@
  * @Contact: exeland86@gmail.com
  */
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_system.h"
 #include "shell_cmd.h"
@@ -35,6 +36,7 @@
     X("setcolor",   cmnd_set_color) \
     X("setspeed",   cmnd_set_speed) \
     X("setbrghtns", cmnd_set_brightness) \
+    X("setpower",   cmnd_set_power) \
     X("set",        cmnd_set) \
     X("save",       cmnd_save) \
     X("reset",      cmnd_reset)
@@ -54,6 +56,7 @@ static bool cmnd_set_mode(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_set_color(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_set_speed(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_set_brightness(int argc, char *argv[], char *out, size_t out_sz);
+static bool cmnd_set_power(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_set(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_save(int argc, char *argv[], char *out, size_t out_sz);
 static bool cmnd_reset(int argc, char *argv[], char *out, size_t out_sz);
@@ -97,14 +100,12 @@ static bool settings_update_str_nw_enable(char *value)
 static bool settings_update_str_sys_leds_cnt(char *value)
 {
     int count;
-    return parse_decimal(value, SETTINGS_LED_COUNT_MAX, &count) && count > 0 &&
+    return parse_decimal(value, WS2812_MAX_LEDS, &count) && count > 0 &&
            settings_update_leds_cnt(count);
 }
 
 static bool cmnd_set(int argc, char *argv[], char *out, size_t out_sz)
 {
-    (void)out;
-    (void)out_sz;
     if (argc != 1 && argc != 2) return false;
     for (size_t i = 0; i < sizeof(setting_commands) / sizeof(setting_commands[0]); ++i) {
         const setting_command_t *entry = &setting_commands[i];
@@ -113,8 +114,9 @@ static bool cmnd_set(int argc, char *argv[], char *out, size_t out_sz)
         if (argc == 1 && !entry->allow_omitted) return false;
         const bool ok = entry->setter(argc == 2 ? argv[1] : empty);
         if (ok && (strcmp(entry->name, "sys.led_order") == 0 ||
-                   strcmp(entry->name, "sys.led_cnt") == 0))
-            led_animator_configuration_changed();
+                   strcmp(entry->name, "sys.led_cnt") == 0) &&
+            !led_animator_configuration_changed() && out && out_sz)
+            snprintf(out, out_sz, "animator rebuild failed; reboot to apply");
         return ok;
     }
     return false;
@@ -159,6 +161,17 @@ static bool cmnd_set_mode(int argc, char *argv[], char *out, size_t out_sz)
         mode > SETTINGS_ANIM_MODE_MAX) return false;
     led_animator_setmode(mode);
     return true; /* accepted by shell; animator applies asynchronously */
+}
+
+static bool cmnd_set_power(int argc, char *argv[], char *out, size_t out_sz)
+{
+    (void)out;
+    (void)out_sz;
+    if (argc != 1) return false;
+    const bool on = strcmp(argv[0], "ON") == 0;
+    if (!on && strcmp(argv[0], "OFF") != 0) return false;
+    const led_control_t control = {.fields = LED_CONTROL_POWER, .on = on};
+    return led_animator_apply_control(&control, NULL, 0);
 }
 
 static bool cmnd_set_color(int argc, char *argv[], char *out, size_t out_sz)

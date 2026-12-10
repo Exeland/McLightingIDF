@@ -89,8 +89,9 @@ static void IRAM_ATTR transmit(const ws2812_pixel_t *pixels)
     taskEXIT_CRITICAL();
 }
 
-esp_err_t ws2812_update(const ws2812_pixel_t *pixels)
+esp_err_t ws2812_update(const ws2812_pixel_t *pixels, bool allow_recovery)
 {
+    (void)allow_recovery;
     if (!pixels) return ESP_ERR_INVALID_ARG;
     if (!acquire()) return ESP_ERR_INVALID_STATE;
     if (!led_count) {

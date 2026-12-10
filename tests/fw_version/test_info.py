@@ -25,7 +25,9 @@ def descriptor(image):
 def main():
     build = Path(sys.argv[1]).resolve()
     expected_version = sys.argv[2] if len(sys.argv) > 2 else Path('version.txt').read_text().strip()
-    include = Path(os.environ['IDF_PATH']) / 'components/bootloader_support/include'
+    components = Path(os.environ['IDF_PATH']) / 'components'
+    include = components / 'bootloader_support/include'
+    esp_common = components / 'esp_common/include'
     out = Path('.scratch/fw-version-001/host').resolve()
     out.mkdir(parents=True, exist_ok=True)
     (out / 'freertos').mkdir(exist_ok=True)
@@ -56,7 +58,7 @@ def main():
     executable = out / 'test_info.exe'
     subprocess.run([os.environ.get('CC', 'clang'), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    f'-I{out}', f'-I{revision_header.parent}', f'-I{include}', '-Itests/led_map',
+                    f'-I{out}', f'-I{revision_header.parent}', f'-I{include}', f'-I{esp_common}', '-Itests/led_map',
                     '-Iuser_components/json_maker', '-Iuser_components/settings', '-Imain', 'tests/fw_version/test_info.c',
                     'user_components/json_maker/json_maker.c', '-o', str(executable)], check=True)
     output = subprocess.check_output([str(executable), str(out / 'descriptor.bin')], text=True)

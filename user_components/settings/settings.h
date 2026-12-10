@@ -11,6 +11,8 @@
 #define USER_COMPONENTS_SETTINGS_SETTINGS_H_
 
 #include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,9 +46,6 @@ enum
 #include "../WS2812FX-idf/ws2812fx_modes.h"
 #include "../ws2812/ws2812_config.h"
 
-#ifndef SETTINGS_LED_COUNT_MAX
-#define SETTINGS_LED_COUNT_MAX WS2812_MAX_LEDS
-#endif
 #ifndef SETTINGS_ANIM_MODE_MAX
 #define SETTINGS_ANIM_MODE_MAX (MODE_COUNT - 1)
 #endif
@@ -151,6 +150,12 @@ bool settings_update_nw_enable(bool nw_enable);
 /* Replaces the whole MQTT profile block; caller validates the contents. */
 bool settings_update_mqtt(const t_settings_mqtt *mqtt);
 bool settings_save(void);
+typedef struct {
+    size_t offset;
+    size_t size;
+} settings_field_span_t;
+/* Internal caller supplies the spans of validated, writable settings fields. */
+esp_err_t settings_commit_fields(t_settings *patch, const settings_field_span_t *fields, size_t count);
 
 bool settings_read_nvs(t_settings *set);
 bool settings_write_nvs(t_settings *set);

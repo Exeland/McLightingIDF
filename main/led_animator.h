@@ -89,7 +89,10 @@ bool led_animator_identify_info(led_identify_info_t *info);
 led_identify_result_t led_animator_identify(led_identify_command_t command,
                                             uint16_t index, uint8_t brightness,
                                             uint32_t *id);
-void led_animator_configuration_changed(void);
+/* Applied a committed LED count or colour order change: cancels an identify
+ * session and rebuilds the animator (buffers, driver, FX) without a reboot.
+ * False means the settings could not be applied to the running output. */
+bool led_animator_configuration_changed(void);
 void led_animator_suspend_output(bool suspend);
 void led_animator_quiesce_output(void);
 

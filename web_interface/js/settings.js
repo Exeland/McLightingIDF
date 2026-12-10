@@ -7,9 +7,11 @@ const route = value => typeof value === 'string' && /^[a-z][a-z0-9_]*\.json$/.te
 const editable = field => field.html === 'sel' || field.html === 'inpt';
 const matches = (condition, values) => !condition || Object.entries(condition).every(([key, value]) => values[key] === value);
 const available = (field, values) => matches(field.visibleIf, values) && matches(field.enabledIf, values);
-let schema, sections = [], settingsBusy = false, settingsReady = false, persistencePending = false;
+let schema, sections = [], settingsBusy = false, settingsReady = false;
 let generation = 0, pollTimer, pollInFlight = false;
 const rows = new Map();
+const settingsViews = new Map([['led_map', 'ledmap.html']]), openGroups = new Map();
+const menuEntry = entry => typeof entry === 'string' ? {section:entry, id:entry} : entry;
 
 function fieldValid(field, value, values = {}, present = false, validatingDefault = false) {
     if (field.html === 'sel') return field.opt.includes(value);
@@ -30,17 +32,32 @@ function validateSchema(data) {
     if (!isObject(data) || !Array.isArray(data.menu) || data.menu.length !== 1 ||
         data.menu[0]?.html !== 'menu' || !Array.isArray(data.menu[0].val) ||
         !data.menu[0].val.length || !isObject(data.meta) || !isObject(data.commands)) invalid();
-    const order = data.menu[0].val;
-    if (new Set(order).size !== order.length) invalid();
-    for (const command of ['persist','reset']) {
-        if (typeof data.commands[command] !== 'string') invalid();
-        commandUrl(data.commands[command]);
+    const menu = data.menu[0].val.map(menuEntry);
+    const groups = new Set(), displayed = new Set();
+    for (const entry of menu) {
+        if (!isObject(entry) || !identifier(entry.id) || groups.has(entry.id)) invalid();
+        groups.add(entry.id);
+        if (entry.view) {
+            if (entry.section || !settingsViews.has(entry.view) || typeof entry.label !== 'string' ||
+                (entry.description !== undefined && typeof entry.description !== 'string')) invalid();
+            continue;
+        }
+        if (!identifier(entry.section) || !Array.isArray(data[entry.section]) ||
+            (entry.fields !== undefined && !Array.isArray(entry.fields))) invalid();
+        for (const id of entry.fields ?? data[entry.section].map(field => field?.id)) {
+            const key = entry.section + '.' + id;
+            if (!data[entry.section].some(field => field?.id === id) || displayed.has(key)) invalid();
+            displayed.add(key);
+        }
     }
+    const order = [...new Set(menu.filter(entry => entry.section).map(entry => entry.section))];
+    if (typeof data.commands.reset !== 'string') invalid();
+    commandUrl(data.commands.reset);
     for (const id of order) {
         if (!identifier(id) || !own(data,id) || !own(data.meta,id) || !Array.isArray(data[id]) || !data[id].length) invalid();
         const fields = data[id], meta = data.meta[id];
-        if (!isObject(meta) || !route(meta.load?.url) || !['command','form'].includes(meta.save?.transport)) invalid();
-        if (meta.save.transport === 'form' && (!route(meta.save.url) || !Array.isArray(meta.save.include))) invalid();
+        if (!isObject(meta) || !route(meta.load?.url) || meta.save?.transport !== 'form' ||
+            !route(meta.save.url) || !Array.isArray(meta.save.include)) invalid();
         if (meta.poll !== undefined && (!Number.isInteger(meta.poll) || meta.poll < 1000)) invalid();
         const names = new Map();
         for (const field of fields) {
@@ -80,7 +97,7 @@ function validateSchema(data) {
         }
         if (meta.variant && (names.get(meta.variant.field)?.html !== 'sel' ||
             names.get(meta.variant.field).scoped || !identifier(meta.variant.query))) invalid();
-        if (meta.save.transport === 'form' && meta.save.include.some(key => !names.has(key) || !editable(names.get(key)))) invalid();
+        if (meta.save.include.some(key => !names.has(key) || !editable(names.get(key)))) invalid();
     }
     return data;
 }
@@ -168,12 +185,24 @@ function updateStatus(section) {
 }
 function drawSettings() {
     const root = _('settingsList'); root.replaceChildren(); rows.clear();
-    for (const section of sections) {
+    for (const entry of schema.menu[0].val.map(menuEntry)) {
+        if (entry.view) {
+            const button = element('a', undefined, 'button settings-view-link');
+            button.href = settingsViews.get(entry.view); button.dataset.group = entry.id;
+            button.appendChild(element('strong', lang(entry.label)));
+            if (entry.description) button.appendChild(element('small', lang(entry.description)));
+            button.addEventListener('click', event => {
+                if (settingsBusy) event.preventDefault();
+            });
+            root.appendChild(button);
+            continue;
+        }
+        const section = sections.find(item => item.id === entry.section);
         const details = element('details', undefined, 'settings-section');
-        details.open = section.open ?? true; details.dataset.group = section.id;
-        details.addEventListener('toggle', () => { section.open = details.open; });
-        details.appendChild(element('summary',lang(section.meta.label ?? 'setting_name_' + section.id)));
-        for (const field of section.fields) {
+        details.open = openGroups.get(entry.id) ?? entry.open ?? true; details.dataset.group = entry.id;
+        details.addEventListener('toggle', () => { openGroups.set(entry.id, details.open); });
+        details.appendChild(element('summary',lang(entry.label ?? section.meta.label ?? 'setting_name_' + section.id)));
+        for (const field of section.fields.filter(field => !entry.fields || entry.fields.includes(field.id))) {
             const row = element('div', undefined, 'setting-row');
             const control = element('div', undefined, 'setting-control');
             const label = element(editable(field) ? 'label' : 'span',lang(field.label));
@@ -291,13 +320,7 @@ function pendingOtherProfiles() {
         option !== section.selected && changesFor(section,option,true).length));
 }
 function hasChanges() {
-    return persistencePending || pendingOtherProfiles() || sections.some(section => changesFor(section).length);
-}
-function commandFor(section, field, value) {
-    if (typeof value === 'string' && value.includes('"')) throw new Error(lang(field.label) + ': ' + lang('invalid_value'));
-    const command = 'set ' + section.id + '.' + field.id + ' ' + (typeof value === 'string' ? '"' + value + '"' : String(value));
-    commandUrl(command);
-    return command;
+    return pendingOtherProfiles() || sections.some(section => changesFor(section).length);
 }
 function validateConfiguration(section) {
     const values = sectionValues(section);
@@ -324,8 +347,6 @@ async function save() {
             if (!changed.length) return [];
             validateConfiguration(section);
             const values = sectionValues(section);
-            if (section.meta.save.transport === 'command')
-                return changed.map(field => ({section, fields:[field], command:commandFor(section,field,values[field.id])}));
             const keys = new Set([...section.meta.save.include,...changed.map(field => field.id)]);
             const form = new URLSearchParams();
             for (const key of keys) if (values[key] !== undefined) form.set(key,values[key]);
@@ -333,21 +354,16 @@ async function save() {
         });
     } catch (error) { settingNotice(error.message); return; }
     const pending = () => pendingOtherProfiles() ? ' ' + lang('settings_profile_pending') : '';
-    if (!operations.length && !persistencePending) { settingNotice(lang('no_changes') + pending()); return; }
+    if (!operations.length) { settingNotice(lang('no_changes') + pending()); return; }
     setBusy(true); showMessage('loading'); let applied = 0;
     try {
         for (const operation of operations) {
-            const {section,fields,command,form} = operation;
-            if (command) {
-                persistencePending = true;
-                await apiCommand(command);
-            } else {
-                const answer = await apiRequest(section.meta.save.url,{method:'POST',body:form.toString()});
-                if (answer.trim() !== 'OK') throw new Error(lang('invalid_response'));
-                if (section.meta.variant) for (const field of section.fields) {
-                    if (field.html === 'value' && field.source === section.meta.variant.field)
-                        section.status[field.id] = section.selected;
-                }
+            const {section,fields,form} = operation;
+            const answer = await apiRequest(section.meta.save.url,{method:'POST',body:form.toString()});
+            if (answer.trim() !== 'OK') throw new Error(lang('invalid_response'));
+            if (section.meta.variant) for (const field of section.fields) {
+                if (field.html === 'value' && field.source === section.meta.variant.field)
+                    section.status[field.id] = section.selected;
             }
             for (const field of fields) {
                 const state = fieldState(section,field);
@@ -357,10 +373,6 @@ async function save() {
                 } else state.baseline[field.id] = state.draft[field.id];
             }
             applied++;
-        }
-        if (persistencePending) {
-            await apiCommand(schema.commands.persist);
-            persistencePending = false;
         }
         settingNotice(lang('settings_saved') + pending()); showMessage('connected');
     } catch (error) {
@@ -463,10 +475,11 @@ async function load() {
     try {
         const nextSchema = validateSchema(await apiGetJson('sett_menu.json'));
         const next = [];
-        for (const id of nextSchema.menu[0].val) next.push(await loadSection(id,nextSchema));
+        const ids = new Set(nextSchema.menu[0].val.map(menuEntry).map(entry => entry.section).filter(Boolean));
+        for (const id of ids) next.push(await loadSection(id,nextSchema));
         schema = nextSchema; sections = next; settingsReady = true;
         drawSettings(); startPolling();
-        settingNotice(persistencePending ? lang('persistence_unknown') : '');
+        settingNotice('');
         showMessage('connected');
     } catch (error) {
         settingNotice(lang('settings_load_failed')); showFailure(error);

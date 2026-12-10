@@ -10,6 +10,7 @@
 #include "lwip/sockets.h"
 #include "led_map.h"
 #include "../../main/led_animator.h"
+#include "../../main/memory_diagnostics.h"
 #include "../settings/settings.h"
 
 #define MAP_READ_MS 5000U
@@ -85,6 +86,7 @@ static esp_err_t map_get(httpd_req_t *req)
     size_t length = 0;
     if (err == ESP_OK) {
         blob = malloc(LED_MAP_MAX_BLOB_SIZE);
+        memory_sample("map-get-buffers");
         err = blob ? led_map_encode(map, blob, LED_MAP_MAX_BLOB_SIZE, &length) : ESP_ERR_NO_MEM;
     }
     free(map);
@@ -183,6 +185,7 @@ static esp_err_t map_save(httpd_req_t *req)
         free(blob);
         return reject(req, "500 Internal Server Error", false);
     }
+    memory_sample("map-post-buffers");
     err = led_map_decode(blob, length, map);
     free(blob);
     if (err != ESP_OK) {
@@ -190,6 +193,7 @@ static esp_err_t map_save(httpd_req_t *req)
         return reject(req, "400 Bad Request", false);
     }
     err = led_map_save(map);
+    memory_sample("map-post-stored");
     free(map);
     return storage_reply(req, err);
 }
@@ -291,7 +295,7 @@ static esp_err_t identify_command(httpd_req_t *req, led_identify_command_t comma
     return json(req, status, body);
 }
 
-static esp_err_t dispatch(httpd_req_t *req)
+static esp_err_t dispatch_operation(httpd_req_t *req)
 {
     const operation_t op = *(const operation_t *)req->user_ctx;
     const bool transfer_encoded = httpd_req_get_hdr_value_len(req, "Transfer-Encoding") != 0;
@@ -316,6 +320,18 @@ static esp_err_t dispatch(httpd_req_t *req)
     }
     return reject(req, "500 Internal Server Error", false);
 }
+
+#ifdef MEMORY_RESOURCE_DIAGNOSTICS
+static esp_err_t dispatch(httpd_req_t *req)
+{
+    memory_sample("map-http-before");
+    const esp_err_t err = dispatch_operation(req);
+    memory_sample("map-http-after");
+    return err;
+}
+#else
+#define dispatch dispatch_operation
+#endif
 
 #define ROUTE(path, verb, op) {path, verb, dispatch, (void *)&(const operation_t){op}}
 const httpd_uri_t http_led_map_routes[HTTP_LED_MAP_ROUTE_COUNT] = {

@@ -27,7 +27,8 @@ extern "C"
 {
 #endif
 
-    /* Immutable UTF-8 JSON object {"names":[...]}. Size excludes the final NUL.
+    /* Immutable UTF-8 JSON object {"names":[...],"dimensions":[...]} indexed by mode ID.
+     * Size excludes the final NUL.
      * Pointer remains valid for the lifetime of the program. No allocation or lock.
      * english == false selects Russian; size may be NULL. */
     const char *ws2812fx_get_modes_json(bool english, size_t *size);

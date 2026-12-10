@@ -9,7 +9,7 @@
 
 static bool parse(const char *text, led_control_t *control)
 {
-    return mqtt_rocket_parse(text, strlen(text), control);
+    return mqtt_control_parse(text, strlen(text), control);
 }
 
 static void test_programs(void)
@@ -162,9 +162,6 @@ static void test_parse(void)
 
     static const char *const invalid[] = {
         "{}",                                  /* empty command */
-        "{\"speed\":5}",                        /* unknown field */
-        "{\"effect\":\"STATIC\"}",              /* custom-profile field */
-        "{\"effect_id\":3}",                    /* custom-profile field */
         "{\"state\":\"AUTO\"}",                 /* unknown state */
         "{\"state\":true}",                     /* wrong type */
         "{\"brightness\":\"50\"}",              /* wrong type */
@@ -206,11 +203,11 @@ static void test_parse(void)
     memset(large, ' ', sizeof(large));
     large[0] = '{';
     large[MQTT_CONTROL_MAX] = '}';
-    assert(!mqtt_rocket_parse(large, sizeof(large), &value));
+    assert(!mqtt_control_parse(large, sizeof(large), &value));
     /* Embedded NUL. */
     const char binary[] = "{\"state\":\"ON\"\0,\"brightness\":1}";
-    assert(!mqtt_rocket_parse(binary, sizeof(binary) - 1, &value));
-    assert(!mqtt_rocket_parse(NULL, 5, &value));
+    assert(!mqtt_control_parse(binary, sizeof(binary) - 1, &value));
+    assert(!mqtt_control_parse(NULL, 5, &value));
     assert(!parse("{\"state\":\"ON\"}", NULL));
 }
 
@@ -248,6 +245,11 @@ static void test_format(void)
     value.speed = 127;
     length = mqtt_rocket_format(&value, text, sizeof(text));
     assert(strstr(text, "\"work_speed\":\"medium\""));
+    for (int id = FX_MODE_SPATIAL_VERTICAL; id <= FX_MODE_SPATIAL_LINE_HORIZONTAL; ++id) {
+        value.mode = id;
+        assert(mqtt_rocket_program_for_mode(id) == NULL);
+        assert(mqtt_rocket_format(&value, text, sizeof(text)) && !strstr(text, "\"program\""));
+    }
     /* Invalid snapshots. */
     assert(mqtt_rocket_format(NULL, text, sizeof(text)) == 0);
     value.speed = 128;

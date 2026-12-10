@@ -1,4 +1,6 @@
 #include "led_map.h"
+#include "led_map_geometry.h"
+#include "../../main/memory_diagnostics.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -8,11 +10,17 @@
 #include "app_storage.h"
 
 #define HEADER_SIZE 8U
+#define LEGACY_MAP_MAX_LEDS 384U
+
+/* NVS-only envelope. USER and legacy records are plain v1 blobs. Keeping
+ * the marker and map in a single NVS value prevents provenance skew. */
+static const uint8_t auto_prefix[] = {0xa1, 0x4d};
 
 typedef struct {
     led_map_t map;
     led_map_info_t info;
     SemaphoreHandle_t mutex;
+    esp_err_t load_status;
 } led_map_state_t;
 
 static led_map_state_t *active_state;
@@ -45,10 +53,11 @@ static bool dimensions_valid(uint16_t count, uint16_t width, uint16_t height)
 }
 
 static esp_err_t validate_header(uint16_t version, uint16_t count, uint16_t width,
-                                 uint16_t height)
+                                 uint16_t height, uint16_t limit)
 {
     if (version != LED_MAP_VERSION) return ESP_ERR_INVALID_VERSION;
-    return dimensions_valid(count, width, height) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    return count > 0 && count <= limit && width > 0 && width <= LED_MAP_MAX_WIDTH &&
+           height > 0 && height <= LED_MAP_MAX_HEIGHT ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
 static bool mask_padding_valid(const uint8_t *mask, uint16_t count)
@@ -71,7 +80,7 @@ esp_err_t led_map_create(led_map_t *map, uint16_t count, uint16_t width, uint16_
 esp_err_t led_map_validate(const led_map_t *map)
 {
     if (!map) return ESP_ERR_INVALID_ARG;
-    esp_err_t err = validate_header(map->version, map->count, map->width, map->height);
+    esp_err_t err = validate_header(map->version, map->count, map->width, map->height, LED_MAP_MAX_LEDS);
     if (err != ESP_OK) return err;
     if (!mask_padding_valid(map->valid, map->count)) return ESP_ERR_INVALID_RESPONSE;
     for (uint16_t i = 0; i < map->count; ++i) {
@@ -86,7 +95,7 @@ esp_err_t led_map_validate(const led_map_t *map)
 esp_err_t led_map_set_position(led_map_t *map, uint16_t index, uint8_t x, uint8_t y)
 {
     if (!map) return ESP_ERR_INVALID_ARG;
-    esp_err_t err = validate_header(map->version, map->count, map->width, map->height);
+    esp_err_t err = validate_header(map->version, map->count, map->width, map->height, LED_MAP_MAX_LEDS);
     if (err != ESP_OK) return err;
     if (index >= map->count || x >= map->width || y >= map->height) {
         return ESP_ERR_INVALID_ARG;
@@ -99,7 +108,7 @@ esp_err_t led_map_set_position(led_map_t *map, uint16_t index, uint8_t x, uint8_
 esp_err_t led_map_unset_position(led_map_t *map, uint16_t index)
 {
     if (!map) return ESP_ERR_INVALID_ARG;
-    esp_err_t err = validate_header(map->version, map->count, map->width, map->height);
+    esp_err_t err = validate_header(map->version, map->count, map->width, map->height, LED_MAP_MAX_LEDS);
     if (err != ESP_OK) return err;
     if (index >= map->count) return ESP_ERR_INVALID_ARG;
     map->valid[index >> 3U] &= (uint8_t)~index_bit(index);
@@ -149,15 +158,15 @@ esp_err_t led_map_encode(const led_map_t *map, uint8_t *blob, size_t capacity, s
     return ESP_OK;
 }
 
-static esp_err_t validate_blob(const uint8_t *blob, size_t length, uint16_t *total)
+static esp_err_t validate_blob(const uint8_t *blob, size_t length, uint16_t limit, uint16_t *total)
 {
-    if (length < LED_MAP_MIN_BLOB_SIZE || length > LED_MAP_MAX_BLOB_SIZE) {
+    if (length < LED_MAP_MIN_BLOB_SIZE || length > blob_size(limit)) {
         return ESP_ERR_INVALID_SIZE;
     }
     uint16_t count = get_le16(blob + 2);
     uint16_t width = get_le16(blob + 4);
     uint16_t height = get_le16(blob + 6);
-    esp_err_t err = validate_header(get_le16(blob), count, width, height);
+    esp_err_t err = validate_header(get_le16(blob), count, width, height, limit);
     if (err != ESP_OK) return err;
     if (length != blob_size(count)) return ESP_ERR_INVALID_SIZE;
     const uint8_t *xy = blob + HEADER_SIZE;
@@ -194,7 +203,7 @@ esp_err_t led_map_decode(const uint8_t *blob, size_t length, led_map_t *map)
 {
     if (!blob || !map) return ESP_ERR_INVALID_ARG;
     uint16_t total;
-    esp_err_t err = validate_blob(blob, length, &total);
+    esp_err_t err = validate_blob(blob, length, LED_MAP_MAX_LEDS, &total);
     if (err == ESP_OK) unpack_map(blob, map);
     return err;
 }
@@ -212,41 +221,88 @@ static led_map_state_t *get_state(void)
 static led_map_state_t *lock_map(void)
 {
     led_map_state_t *state = get_state();
-    if (state) xSemaphoreTake(state->mutex, portMAX_DELAY);
+    if (state && !xSemaphoreTake(state->mutex, portMAX_DELAY)) return NULL;
     return state;
 }
 
-static void publish_blob(led_map_state_t *state, const uint8_t *blob, uint16_t total)
+static void publish_blob(led_map_state_t *state, const uint8_t *blob, uint16_t total,
+                         bool automatic)
 {
     unpack_map(blob, &state->map);
     state->info = (led_map_info_t){
-        .key_state = LED_MAP_KEY_PRESENT, .active = true, .count = state->map.count,
+        .key_state = LED_MAP_KEY_PRESENT, .active = true, .automatic = automatic,
+        .count = state->map.count,
         .assigned = total, .version = state->map.version, .width = state->map.width,
         .height = state->map.height,
     };
 }
 
+/* Called during init under the storage lock. Build the v1 payload directly
+ * in the storage record to avoid a second map or a full XY workspace. */
+static esp_err_t create_auto(led_map_state_t *state, uint16_t count)
+{
+    const uint16_t width = led_map_snake_width(count);
+    const uint16_t height = led_map_snake_height(count, width);
+    const size_t length = sizeof(auto_prefix) + blob_size(count);
+    uint8_t *record = malloc(length);
+    if (!record) return ESP_ERR_NO_MEM;
+    memcpy(record, auto_prefix, sizeof(auto_prefix));
+    uint8_t *blob = record + sizeof(auto_prefix);
+    put_le16(blob, LED_MAP_VERSION);
+    put_le16(blob + 2, count);
+    put_le16(blob + 4, width);
+    put_le16(blob + 6, height);
+    uint8_t *xy = blob + HEADER_SIZE;
+    uint8_t *mask = xy + 2U * count;
+    memset(mask, 0, mask_size(count));
+    for (uint16_t i = 0; i < count; ++i) {
+        led_map_snake_xy(i, width, xy, xy + 1);
+        xy += 2;
+        mask[i >> 3U] |= index_bit(i);
+    }
+    esp_err_t err = app_storage_write_led_map(record, length);
+    if (err == ESP_OK) publish_blob(state, blob, count, true);
+    else state->info.key_state = LED_MAP_KEY_UNKNOWN;
+    free(record);
+    return err;
+}
+
 /* Called with the storage lock held, before the state is published. */
-static esp_err_t load_map(led_map_state_t *state)
+static esp_err_t load_map(led_map_state_t *state, uint16_t led_count)
 {
     uint8_t *blob;
     size_t length;
     app_storage_key_state_t key_state;
-    esp_err_t err = app_storage_read_led_map(LED_MAP_MIN_BLOB_SIZE, LED_MAP_MAX_BLOB_SIZE,
+    esp_err_t err = app_storage_read_led_map(LED_MAP_MIN_BLOB_SIZE,
+                                             blob_size(LEGACY_MAP_MAX_LEDS),
                                              &blob, &length, &key_state);
     if (key_state == APP_STORAGE_KEY_PRESENT) state->info.key_state = LED_MAP_KEY_PRESENT;
     if (key_state == APP_STORAGE_KEY_ABSENT) state->info.key_state = LED_MAP_KEY_ABSENT;
-    if (err == ESP_OK && blob) {
-        uint16_t total;
-        err = validate_blob(blob, length, &total);
-        if (err == ESP_OK) publish_blob(state, blob, total);
+    if (err != ESP_OK) return err;
+    if (!blob) return key_state == APP_STORAGE_KEY_ABSENT ? create_auto(state, led_count) : ESP_FAIL;
+
+    const bool automatic = memcmp(blob, auto_prefix, sizeof(auto_prefix)) == 0;
+    const size_t offset = automatic ? sizeof(auto_prefix) : 0;
+    const uint8_t *payload = blob + offset;
+    uint16_t total;
+    /* A valid legacy USER blob may be too large for the active snapshot.
+     * Inspect it only during boot, without decoding or modifying the key. */
+    if (!automatic && length > LED_MAP_MAX_BLOB_SIZE) {
+        err = validate_blob(payload, length, LEGACY_MAP_MAX_LEDS, &total);
         free(blob);
+        return err;
     }
+    err = validate_blob(payload, length - offset, LED_MAP_MAX_LEDS, &total);
+    const bool regenerate = err == ESP_OK && automatic && get_le16(payload + 2) != led_count;
+    if (err == ESP_OK && !regenerate) publish_blob(state, payload, total, automatic);
+    free(blob);
+    if (regenerate) return create_auto(state, led_count);
     return err;
 }
 
-esp_err_t led_map_init(void)
+esp_err_t led_map_init(uint16_t led_count)
 {
+    if (!led_count || led_count > LED_MAP_MAX_LEDS) return ESP_ERR_INVALID_ARG;
     if (get_state()) return ESP_OK;
     if (!app_storage_lock()) return ESP_ERR_INVALID_STATE;
     esp_err_t err = ESP_OK;
@@ -262,7 +318,8 @@ esp_err_t led_map_init(void)
         if (!state) {
             err = ESP_ERR_NO_MEM;
         } else {
-            err = load_map(state);
+            err = load_map(state, led_count);
+            state->load_status = err;
             taskENTER_CRITICAL();
             active_state = state;
             taskEXIT_CRITICAL();
@@ -276,7 +333,7 @@ esp_err_t led_map_init(void)
 static bool matches_saved_map(const led_map_state_t *state, const led_map_t *map)
 {
     const led_map_t *saved = &state->map;
-    if (state->info.key_state != LED_MAP_KEY_PRESENT || !state->info.active ||
+    if (state->info.key_state != LED_MAP_KEY_PRESENT || !state->info.active || state->info.automatic ||
         map->version != saved->version || map->count != saved->count ||
         map->width != saved->width || map->height != saved->height ||
         memcmp(map->valid, saved->valid, mask_size(map->count)) != 0) {
@@ -315,9 +372,11 @@ esp_err_t led_map_save(const led_map_t *map)
         return ESP_ERR_NO_MEM;
     }
     uint16_t total = pack_map(map, blob);
+    memory_sample("map-save-buffer");
     err = app_storage_write_led_map(blob, length);
     xSemaphoreTake(state->mutex, portMAX_DELAY);
-    if (err == ESP_OK) publish_blob(state, blob, total);
+    state->load_status = err;
+    if (err == ESP_OK) publish_blob(state, blob, total, false);
     else state->info.key_state = LED_MAP_KEY_UNKNOWN;
     xSemaphoreGive(state->mutex);
     free(blob);
@@ -332,6 +391,7 @@ esp_err_t led_map_clear(void)
 
     esp_err_t err = app_storage_clear_led_map();
     xSemaphoreTake(state->mutex, portMAX_DELAY);
+    state->load_status = err;
     if (err == ESP_OK) {
         state->info = (led_map_info_t){.key_state = LED_MAP_KEY_ABSENT};
     } else {
@@ -398,4 +458,23 @@ esp_err_t led_map_snapshot(led_map_t *map)
     if (found) *map = state->map;
     xSemaphoreGive(state->mutex);
     return found ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t led_map_render_snapshot(uint16_t count, led_map_t *map, bool *automatic)
+{
+    if (!map || !automatic || !count || count > LED_MAP_MAX_LEDS) return ESP_ERR_INVALID_ARG;
+    led_map_state_t *state = lock_map();
+    if (!state) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = state->load_status;
+    if (err == ESP_ERR_NOT_FOUND) err = ESP_FAIL;
+    if (err == ESP_OK) {
+        if (!state->info.active || state->info.count != count || !state->info.assigned) {
+            err = ESP_ERR_NOT_FOUND;
+        } else {
+            *map = state->map;
+            *automatic = state->info.automatic;
+        }
+    }
+    xSemaphoreGive(state->mutex);
+    return err;
 }

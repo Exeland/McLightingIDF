@@ -26,6 +26,7 @@
 
 #include "FX.h"
 #include "palettes.h"
+#include "../../main/frame_timing.h"
 
 static uint32_t millis() {
   return static_cast<uint32_t>(esp_timer_get_time() / 1000);
@@ -137,20 +138,44 @@ void WS2812FX::init(uint16_t countPixels, CRGB* leds, bool skipFirst) {
   currentMilliamps = 0;
 }
 
-void WS2812FX::service() {
-  if (!_length) return;
+bool WS2812FX::service() {
+  if (!_length) return true;
   const uint32_t nowUp = millis();
   now = nowUp + timebase;
-  if (_hasShown && nowUp - _lastShow < MIN_SHOW_DELAY) return;
+  if (_hasShown && nowUp - _lastShow < MIN_SHOW_DELAY) return true;
+
+  const auto due = [&](uint8_t i) {
+    auto &segment = _segments[i];
+    const auto &runtime = _segment_runtimes[i];
+    return segment.isActive() && segment.stop <= _length &&
+           (!runtime.scheduled || _triggered || timeReached(nowUp, runtime.next_time));
+  };
+  _spatial.beginFrame();
+  for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+    auto &segment = _segments[i];
+    if (!isSpatialMode(segment.mode) || segment.getOption(SEG_OPTION_FREEZE) || !due(i)) continue;
+    if (_spatial.acquire(_lengthRaw)) break;
+    for (uint8_t j = 0; j < MAX_NUM_SEGMENTS; ++j) {
+      if (!due(j)) continue;
+      auto &runtime = _segment_runtimes[j];
+      runtime.scheduled = true;
+      const auto &pending = _segments[j];
+      const bool spatial = isSpatialMode(pending.mode);
+      runtime.next_time = nowUp + (spatial ? spatial_fx::interval(pending.speed, FRAMETIME, MIN_SHOW_DELAY) : FRAMETIME);
+    }
+    _spatial.endFrame();
+    _triggered = false;
+    return false;
+  }
 
   const uint8_t previousSegment = _segment_index;
   const bool previousMapping = _pixelSegment;
   bool doShow = _triggered;
   for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+    if (!due(i)) continue;
     _segment_index = i;
-    if (!SEGMENT.isActive() || SEGMENT.stop > _length) continue;
-    if (SEGENV.scheduled && !_triggered && !timeReached(nowUp, SEGENV.next_time)) continue;
 
+    frame_timing_begin();
     doShow = true;
     uint16_t delay = FRAMETIME;
     if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) {
@@ -159,16 +184,168 @@ void WS2812FX::service() {
       const uint8_t mode = SEGMENT.mode < MODE_COUNT ? SEGMENT.mode : DEFAULT_MODE;
       handle_palette();
       SEGENV.allocationFailed = false;
+      FRAME_TIMING_STAMP(effect_start);
       delay = (this->*_mode[mode])();
+      frame_timing_effect(effect_start);
       if (!SEGENV.allocationFailed && mode != FX_MODE_HALLOWEEN_EYES) ++SEGENV.call;
     }
     SEGENV.scheduled = true;
     SEGENV.next_time = nowUp + MAX(delay, MIN_SHOW_DELAY);
   }
+  _spatial.endFrame();
   setPixelSegment(previousMapping ? previousSegment : MAX_NUM_SEGMENTS);
   _triggered = false;
   if (doShow) show();
+  return true;
 }
+
+namespace {
+CRGB spatial_palette(uint8_t value, const uint32_t (&colors)[4]) {
+  const uint16_t position = uint16_t(value) * 3U;
+  const uint8_t slot = position >> 8, mix = uint8_t(position);
+  const CRGB a(colors[slot]), b(colors[slot + 1]);
+  return CRGB(spatial_fx::lerp(a.r, b.r, mix), spatial_fx::lerp(a.g, b.g, mix),
+              spatial_fx::lerp(a.b, b.b, mix));
+}
+
+CRGB spatial_dim(CRGB color, uint8_t level) {
+  const uint16_t scale = level + 1U;
+  return CRGB((color.r * scale) >> 8, (color.g * scale) >> 8, (color.b * scale) >> 8);
+}
+
+CRGB spatial_fire_color(uint8_t heat) {
+  // Use the existing heat palette through yellow, with rounded interpolation.
+  const uint8_t slot = heat >> 4, mix = (heat & 15U) << 4;
+  const CRGB a(HeatColors_p[slot]), b(HeatColors_p[slot + 1U]);
+  return CRGB(spatial_fx::lerp(a.r, b.r, mix), spatial_fx::lerp(a.g, b.g, mix), 0);
+}
+
+} // namespace
+
+CRGB WS2812FX::spatial_color(const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
+  const auto &f = *static_cast<const spatial_fx::Frame *>(context);
+  using namespace spatial_fx;
+  const uint8_t p = f.phase;
+  switch (f.effect) {
+    case Effect::Fire: {
+      const uint16_t u = normalized(x, f.w, 768), v = normalized(y, f.h, 640);
+      // The four-cell vertical noise period repeats exactly at phase wrap.
+      const uint8_t noise = layer(u, (v + 4U * p) & 1023U, 0, 3);
+      const uint16_t fuel = f.h ? v : 640;
+      const uint8_t heat = ((192U + noise) * fuel * 3U) >> 12;
+      return spatial_fire_color(heat > 160U ? 160U : heat);
+    }
+    case Effect::Aurora: {
+      static constexpr uint32_t colors[] = {0x080d32, 0x6920a8, 0x008ec5, 0x5dff8e};
+      const uint8_t u = normalized(x, f.w, 255), v = normalized(y, f.h, 255);
+      const uint8_t curtain = sin8(uint8_t(2U * u + p + (sin8(uint8_t(u - p)) >> 1)));
+      return spatial_palette(sin8(uint8_t(v + curtain + p)), colors);
+    }
+    case Effect::Ocean: {
+      const uint8_t u = normalized(x, f.w, 255), v = normalized(y, f.h, 255);
+      const uint8_t swell = sin8(uint8_t(2U * v - p + (sin8(uint8_t(u + p)) >> 2)));
+      const uint8_t foam = sin8(uint8_t(u + 3U * v - 2U * p));
+      static constexpr uint32_t colors[] = {0x020d30, 0x0646a4, 0x04b8ae, 0x99ecff};
+      return spatial_palette((3U * swell + foam) >> 2, colors);
+    }
+    case Effect::Sunset: {
+      static constexpr uint32_t colors[] = {0x182b75, 0x992775, 0xe43429, 0xff932d};
+      const uint8_t u = normalized(x, f.w, 128), v = normalized(y, f.h, 160);
+      return spatial_palette(sin8(uint8_t(v + (sin8(uint8_t(u + p)) >> 2) + 32U)), colors);
+    }
+    case Effect::Plasma: {
+      const uint8_t u = normalized(x, f.w, 255), v = normalized(y, f.h, 255);
+      const uint16_t field = sin8(uint8_t(u + p)) + sin8(uint8_t(v - p)) +
+                             sin8(uint8_t(u + v + 2U * p));
+      return CRGB(rainbow_wheel(uint8_t(field >> 1)));
+    }
+    case Effect::Rings:
+    case Effect::Spiral: {
+      const int32_t dx = 2 * int32_t(x) - f.w, dy = 2 * int32_t(y) - f.h;
+      const uint8_t distance = uint8_t(radius(f, dx, dy, 640) - p);
+      if (f.effect == Effect::Rings) {
+        const uint8_t band = sin8(distance);
+        return spatial_dim(CRGB(0x5ad9ff), band > 192U ? (band - 192U) * 4U : 0U);
+      }
+      const uint8_t arm = uint8_t(distance - 2U * angle(dx, dy));
+      return spatial_dim(CRGB(rainbow_wheel(uint8_t(arm + 96U))), sin8(arm));
+    }
+    case Effect::Scanner: {
+      // Scan along the longer available axis. Both crossings contribute to
+      // the trail, including just after reflection at either edge.
+      const uint8_t pos = f.w >= f.h ? normalized(x, f.w, 128) : normalized(y, f.h, 128);
+      const uint8_t outward = uint8_t(p - pos), inward = uint8_t(p + pos);
+      const uint8_t age = outward < inward ? outward : inward;
+      const int16_t head = p <= 128U ? p : 256U - p;
+      const uint16_t distance = head > pos ? head - pos : pos - head;
+      const uint8_t beam = distance < 8U ? 255U - 32U * distance : 0U;
+      const uint8_t trail = age < 48U ? 255U - 5U * age : 0U;
+      return spatial_dim(CRGB(f.primary), beam > trail ? beam : trail);
+    }
+    default:
+      return CRGB::Black;
+  }
+}
+
+uint16_t WS2812FX::mode_spatial(spatial_fx::Effect kind) {
+  const auto *view = _spatial.acquire(_lengthRaw);
+  if (view) {
+    const spatial_fx::Frame frame(kind, uint8_t(SEGENV.step), view->width, view->height, SEGCOLOR(0));
+    const uint16_t offset = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
+    const Spatial::Color color = kind >= spatial_fx::Effect::Fire ? spatial_color :
+          +[](const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
+            const auto &geometry = *static_cast<const spatial_fx::Frame *>(context);
+            return CRGB(rainbow_wheel(spatial_fx::index(geometry, x, y)));
+          };
+    if (_spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset, color, &frame))
+      SEGENV.step = uint8_t(SEGENV.step + 1U);
+  }
+  return spatial_fx::interval(SEGMENT.speed, FRAMETIME, MIN_SHOW_DELAY);
+}
+
+uint16_t WS2812FX::mode_spatial_vertical() { return mode_spatial(spatial_fx::Effect::Vertical); }
+uint16_t WS2812FX::mode_spatial_horizontal() { return mode_spatial(spatial_fx::Effect::Horizontal); }
+uint16_t WS2812FX::mode_spatial_diagonal() { return mode_spatial(spatial_fx::Effect::Diagonal); }
+uint16_t WS2812FX::mode_spatial_radial() { return mode_spatial(spatial_fx::Effect::Radial); }
+uint16_t WS2812FX::mode_spatial_rotation() { return mode_spatial(spatial_fx::Effect::Rotation); }
+uint16_t WS2812FX::mode_spatial_noise() { return mode_spatial(spatial_fx::Effect::Noise); }
+
+uint16_t WS2812FX::mode_spatial_fire() { return mode_spatial(spatial_fx::Effect::Fire); }
+uint16_t WS2812FX::mode_spatial_aurora() { return mode_spatial(spatial_fx::Effect::Aurora); }
+uint16_t WS2812FX::mode_spatial_ocean() { return mode_spatial(spatial_fx::Effect::Ocean); }
+uint16_t WS2812FX::mode_spatial_sunset() { return mode_spatial(spatial_fx::Effect::Sunset); }
+uint16_t WS2812FX::mode_spatial_plasma() { return mode_spatial(spatial_fx::Effect::Plasma); }
+uint16_t WS2812FX::mode_spatial_rings() { return mode_spatial(spatial_fx::Effect::Rings); }
+uint16_t WS2812FX::mode_spatial_spiral() { return mode_spatial(spatial_fx::Effect::Spiral); }
+uint16_t WS2812FX::mode_spatial_scanner() { return mode_spatial(spatial_fx::Effect::Scanner); }
+
+// A solid primary-color line, one coordinate cell thick, sweeping the full map.
+// The position advances once per successfully rendered frame and wraps to zero.
+uint16_t WS2812FX::mode_spatial_line(bool vertical) {
+  const auto *view = _spatial.acquire(_lengthRaw);
+  if (view) {
+    struct LineFrame {
+      uint8_t pos;
+      uint32_t color;
+      bool vertical;
+    };
+    const uint16_t extent = vertical ? view->width : view->height;
+    uint8_t pos = uint8_t(SEGENV.step);
+    if (pos >= extent) pos = uint8_t(extent - 1U); // Normalize after a smaller map.
+    const LineFrame frame{pos, SEGCOLOR(0), vertical};
+    const uint16_t offset = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
+    if (_spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset,
+          [](const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
+            const auto &line = *static_cast<const LineFrame *>(context);
+            return (line.vertical ? x : y) == line.pos ? CRGB(line.color) : CRGB::Black;
+          }, &frame))
+      SEGENV.step = extent > 1U ? uint8_t(pos + 1U >= extent ? 0U : pos + 1U) : pos;
+  }
+  return spatial_fx::interval(SEGMENT.speed, FRAMETIME, MIN_SHOW_DELAY);
+}
+
+uint16_t WS2812FX::mode_spatial_line_vertical() { return mode_spatial_line(true); }
+uint16_t WS2812FX::mode_spatial_line_horizontal() { return mode_spatial_line(false); }
 
 void WS2812FX::setPixelColor(uint16_t n, uint32_t c) {
   uint8_t r = (c >> 16);
@@ -228,7 +405,11 @@ extern void hal_setBrightness(uint8_t scale);
 extern void hal_show(void);
 
 void WS2812FX::show(void) {
-  if (!_leds || !_lengthRaw) return;
+  if (!_leds || !_lengthRaw) {
+    frame_timing_cancel();
+    return;
+  }
+  frame_timing_begin();
   if (_callback) _callback();
 
   // Estimate current from full-scale RGB, an idle milliamp per pixel and controller draw.
@@ -618,6 +799,10 @@ uint16_t WS2812FX::triwave16(uint16_t in)
  */
 uint32_t WS2812FX::color_wheel(uint8_t pos) {
   if (SEGMENT.palette) return color_from_palette(pos, false, true, 0);
+  return rainbow_wheel(pos);
+}
+
+uint32_t WS2812FX::rainbow_wheel(uint8_t pos) {
   pos = 255 - pos;
   if(pos < 85) {
     return ((uint32_t)(255 - pos * 3) << 16) | ((uint32_t)(0) << 8) | (pos * 3);

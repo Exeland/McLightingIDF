@@ -13,27 +13,13 @@
 
 #define MQTT_CONTROL_MAX 384
 
-/* ---- Custom profile: full control JSON (internal contract) ---- */
-
+/* Both profiles use this /set parser. Brightness is an integer percentage.
+ * Aliases for the same setting must agree when combined. */
 bool mqtt_control_parse(const char *data, size_t length, led_control_t *control);
 size_t mqtt_control_format(const led_control_t *control, char *out, size_t capacity);
 
-/* ---- Rocket Home generic-driver contract (experimental, MQTT 3.1.1 over
- * TCP). Converts between the cloud JSON commands and the common
- * led_control_t model. Parsing is strict: unknown fields, duplicate keys,
- * wrong types, out-of-range values, partial RGB objects, unknown programs
- * and trailing data are rejected without side effects. ---- */
-
 #define ROCKET_PROGRAM_COUNT 10
 #define ROCKET_WORK_SPEED_COUNT 6
-
-/* Parses a /set payload: a JSON object with any subset of
- * {"state":"ON"|"OFF","brightness":0..100,"color":{"r","g","b"},
- * "program":"one".."ten","work_speed":"min".."turbo"}. Brightness is
- * converted to the internal 0..255 scale, programs to WS2812FX mode
- * identifiers, speed levels to the internal 0..255 scale. An empty object
- * is rejected. */
-bool mqtt_rocket_parse(const char *data, size_t length, led_control_t *control);
 
 /* Formats the applied snapshot. Effects outside the program table omit the
  * "program" field; the remaining parameters are always published. The speed

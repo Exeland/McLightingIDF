@@ -8,6 +8,14 @@ static const char json_mode_names_en[] =
 #include "ws2812fx_modes.def"
 #undef WS2812FX_MODE
 #undef WS2812FX_FIRST_MODE
+    "],\"dimensions\":["
+#define WS2812FX_FIRST_MODE(id, name, handler, en, ru) "1"
+#define WS2812FX_MODE(id, name, handler, en, ru) ",1"
+#define WS2812FX_SPATIAL_MODE(id, name, handler, en, ru) ",2"
+#include "ws2812fx_modes.def"
+#undef WS2812FX_SPATIAL_MODE
+#undef WS2812FX_MODE
+#undef WS2812FX_FIRST_MODE
     "]}";
 
 static const char json_mode_names_ru[] =
@@ -15,6 +23,14 @@ static const char json_mode_names_ru[] =
 #define WS2812FX_FIRST_MODE(id, name, handler, en, ru) "\"" ru "\""
 #define WS2812FX_MODE(id, name, handler, en, ru) ",\"" ru "\""
 #include "ws2812fx_modes.def"
+#undef WS2812FX_MODE
+#undef WS2812FX_FIRST_MODE
+    "],\"dimensions\":["
+#define WS2812FX_FIRST_MODE(id, name, handler, en, ru) "1"
+#define WS2812FX_MODE(id, name, handler, en, ru) ",1"
+#define WS2812FX_SPATIAL_MODE(id, name, handler, en, ru) ",2"
+#include "ws2812fx_modes.def"
+#undef WS2812FX_SPATIAL_MODE
 #undef WS2812FX_MODE
 #undef WS2812FX_FIRST_MODE
     "]}";

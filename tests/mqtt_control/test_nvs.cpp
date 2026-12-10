@@ -1,6 +1,8 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <initializer_list>
 
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
@@ -105,10 +107,40 @@ namespace legacy_record
     }
 }
 
+static void check_interrupted_map_replacement(SpiFlashEmulator &flash)
+{
+    const uint8_t automatic[] = {0xa1, 0x4d, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1};
+    const uint8_t user[] = {1, 0, 1, 0, 2, 0, 1, 0, 1, 0, 1};
+    unsigned failed = 0;
+    for (unsigned cut = 0; cut < 24; ++cut) {
+        assert(app_storage_clear_led_map() == ESP_OK);
+        assert(app_storage_write_led_map(automatic, sizeof(automatic)) == ESP_OK);
+        flash.failAfter(cut);
+        const auto result = app_storage_write_led_map(user, sizeof(user));
+        if (result != ESP_OK) ++failed;
+        flash.failAfter(UINT32_MAX);
+        /* Reinitialize the host SDK index from the current Flash contents. */
+        assert(nvs_flash_init_custom("nvs", 0, 4) == ESP_OK);
+        uint8_t *blob;
+        size_t length;
+        app_storage_key_state_t key;
+        assert(app_storage_read_led_map(11, 282, &blob, &length, &key) == ESP_OK);
+        assert(key == APP_STORAGE_KEY_PRESENT && blob);
+        const bool old_record = length == sizeof(automatic) && !memcmp(blob, automatic, length);
+        const bool new_record = length == sizeof(user) && !memcmp(blob, user, length);
+        assert(old_record || new_record);
+        if (result == ESP_OK) assert(new_record);
+        free(blob);
+    }
+    assert(failed > 0);
+    puts("PASS SDK NVS flash interruption: AUTO to USER stays one complete record");
+}
+
 int main()
 {
     SpiFlashEmulator flash(4);
     assert(nvs_flash_init_custom("nvs", 0, 4) == ESP_OK);
+    check_interrupted_map_replacement(flash);
 
     /* A pre-unification store: the legacy MQTT profile is carried over. */
     seed_legacy_store();
@@ -128,6 +160,17 @@ int main()
     t_settings readback;
     assert(app_storage_read_settings(&readback, &fresh) == ESP_OK && !fresh);
     assert(!memcmp(&readback.mqtt, &migrated.mqtt, sizeof(readback.mqtt)));
+    t_settings spatial;
+    for (int id : {127, 128}) {
+        readback.leds_anim.mode = id;
+        assert(app_storage_write_settings(&readback) == ESP_OK);
+        assert(app_storage_read_settings(&spatial, &fresh) == ESP_OK && !fresh &&
+               spatial.leds_anim.mode == id);
+    }
+    spatial.leds_anim.mode = 129;
+    assert(app_storage_write_settings(&spatial) == ESP_ERR_INVALID_ARG);
+    assert(app_storage_read_settings(&spatial, &fresh) == ESP_OK &&
+           spatial.leds_anim.mode == 128);
 
     /* A truncated legacy record (written before the client id existed)
      * imports with an empty client id. */

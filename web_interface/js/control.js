@@ -1,5 +1,6 @@
 'use strict';
 let devColor = [0, 0, 0], devSpeed = 0, devBrghtns = 0, devmode = 0;
+let devLightOn = false;
 const pendingCommands = new Map();
 let sending = false, polling = false, sendTimer = null, lastSent = 0, revision = 0;
 let controlError = false, modeLimit = 113;
@@ -19,8 +20,7 @@ async function drainCommands() {
     const [key, command] = pendingCommands.entries().next().value;
     pendingCommands.delete(key); sending = true; lastSent = Date.now();
     try {
-        if (key === 'power') await apiRequest('control.json', {method: 'POST', body: JSON.stringify({state: command})});
-        else await apiCommand(command);
+        await apiCommand(command);
         if (!controlError) showMessage('connected');
     } catch (_) {
         // Delivery can be ambiguous. Never retry a failed request automatically.
@@ -34,13 +34,13 @@ function queueCommand(key, command) {
     scheduleCommands();
 }
 function setColor(color) {
-    if (!Array.isArray(color) || color.length !== 3 || !color.every(byteValue)) return;
+    if (!devLightOn || !Array.isArray(color) || color.length !== 3 || !color.every(byteValue)) return;
     devColor = color.slice(); queueCommand('color', 'setcolor ' + color.join(' '));
 }
 function setChannel(index, value) { const color = devColor.slice(); color[index] = Number(value); setColor(color); }
-function setSpeed(value) { const n = Number(value); if (byteValue(n)) { devSpeed = n; queueCommand('speed', 'setspeed ' + n); } }
-function setBrightness(value) { const n = Number(value); if (byteValue(n)) { devBrghtns = n; queueCommand('brightness', 'setbrghtns ' + n); } }
-function set_mode(value) { if (Number.isInteger(value) && value >= 0 && value < modeLimit) { devmode = value; queueCommand('mode', 'setmode ' + value); } }
+function setSpeed(value) { const n = Number(value); if (devLightOn && byteValue(n)) { devSpeed = n; queueCommand('speed', 'setspeed ' + n); } }
+function setBrightness(value) { const n = Number(value); if (devLightOn && byteValue(n)) { devBrghtns = n; queueCommand('brightness', 'setbrghtns ' + n); } }
+function set_mode(value) { if (devLightOn && Number.isInteger(value) && value >= 0 && value < modeLimit) { devmode = value; queueCommand('mode', 'setmode ' + value); } }
 async function refreshValues(callback) {
     if (sending || polling || pendingCommands.size) return;
     polling = true;
@@ -49,12 +49,10 @@ async function refreshValues(callback) {
         const state = validateState(await apiGetJson('state.json'));
         if (revision !== startRevision) return;
         devColor = state.color.slice(); devSpeed = state.speed; devBrghtns = state.brghtns; devmode = state.mode;
+        devLightOn = state.state === 'ON';
         const power = _('lightPower');
-        if (power && (state.state === 'ON' || state.state === 'OFF')) {
-            power.checked = state.state === 'ON';
-            power.disabled = false;
-            power.onchange = () => queueCommand('power', power.checked ? 'ON' : 'OFF');
-        }
+        power.disabled = !devLightOn && state.state !== 'OFF';
+        power.checked = devLightOn;
         if (callback) callback();
         // A successful read reconciles optimistic local state. Keep an earlier
         // delivery warning visible rather than silently reporting command success.

@@ -31,18 +31,13 @@ ASSET_DIRS = {
     '.lang': 'lang', '.png': 'images', '.ico': 'images',
 }
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
-# Match only brace-initialized arrays. URL strings and other metadata can
-# have exactly the same declaration prefix, but are not embedded payloads.
-DECL_PREFIX = (r'(?<![A-Za-z0-9_])const\s+char\s+(?P<name>[A-Za-z_]\w*)'
-               r'\s*\[\s*\]\s+ICACHE_RODATA_ATTR\s*=\s*')
-PAYLOAD = re.compile(
-    r'(?P<prefix>' + DECL_PREFIX + r')\{(?P<body>[^{}]*)\}(?P<end>\s*;)',
-    re.ASCII
+# Static routes in webfiles.h and the two runtime-selected languages.
+EMBEDDED_ASSETS = (
+    'abouthtml', 'indexhtml', 'loginhtml', 'modeshtml', 'settingshtml', 'ledmaphtml',
+    'upgradehtml', 'wheelhtml', 'stylecss', 'controljs', 'modesjs',
+    'settingsjs', 'ledmapjs', 'sitejs', 'upgradejs', 'wheeljs', 'sett_menujson',
+    'enlang', 'rulang',
 )
-DECLARATION = re.compile(DECL_PREFIX, re.ASCII)
-C_LEXICAL = re.compile(r'/\*.*?\*/|//[^\r\n]*|"(?:\\.|[^"\\])*"|'
-                       r"'(?:\\.|[^'\\])*'", re.DOTALL)
-BYTE_LIST = re.compile(r'\s*(?:0[xX][0-9a-fA-F]{1,2}\s*(?:,\s*0[xX][0-9a-fA-F]{1,2}\s*)*,?)?\s*\Z')
 JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+', re.DOTALL)
 
 
@@ -53,12 +48,6 @@ def gzip_bytes(content):
                        compresslevel=9, mtime=0) as stream:
         stream.write(content)
     return output.getvalue()
-
-
-def c_array_body(data, newline):
-    rows = (', '.join(f'0x{byte:02x}' for byte in data[i:i + 16])
-            for i in range(0, len(data), 16))
-    return newline + (',' + newline).join('    ' + row for row in rows) + newline
 
 
 def reject_constant(value):
@@ -114,56 +103,6 @@ def find_assets(root):
     return assets
 
 
-def mask_header(text):
-    """Hide comments and literals without changing offsets or line numbers.
-
-    Literals become non-whitespace so they cannot pass byte-list validation.
-    Comments become whitespace, allowing comments within array initializers.
-    """
-    def mask(match):
-        token = match[0]
-        replacement = ' ' if token.startswith('/') else '@'
-        return ''.join(c if c in '\r\n' else replacement for c in token)
-
-    return C_LEXICAL.sub(mask, text)
-
-
-def inspect_header(text):
-    masked = mask_header(text)
-    matches = []
-    metadata = []
-    for decl in DECLARATION.finditer(masked):
-        name = decl['name']
-        line = text.count('\n', 0, decl.start()) + 1
-        pos = decl.end()
-        if pos >= len(masked) or masked[pos] in ';}':
-            raise ValueError(f'Missing initializer for {name} at webfiles.h:{line}')
-        if masked[pos] != '{':
-            # The legacy converter did not replace string/macro initializers.
-            metadata.append((name, line))
-            continue
-        match = PAYLOAD.match(masked, decl.start())
-        if match is None:
-            raise ValueError(f'Malformed payload {name} at webfiles.h:{line}: '
-                             'expected a byte initializer ending in };')
-        if not BYTE_LIST.fullmatch(match['body']):
-            raise ValueError(f'Unsupported array initializer: {name} at webfiles.h:{line}')
-        matches.append(match)
-    names = [m['name'] for m in matches]
-    if not names:
-        raise ValueError('No embedded payloads found in webfiles.h')
-    if len(set(names)) != len(names):
-        raise ValueError('Duplicate payload declarations in webfiles.h')
-    if set(names).intersection(name for name, _ in metadata):
-        raise ValueError('Duplicate payload and metadata declarations in webfiles.h')
-    return matches, metadata
-
-
-def parse_header(text):
-    matches, _ = inspect_header(text)
-    return [m['name'] for m in matches]
-
-
 def load_minifiers():
     dependencies = Path(__file__).resolve().with_name('.deps')
     if dependencies.is_dir():
@@ -179,8 +118,9 @@ def load_minifiers():
     return {'.html': process_single_html_file, '.css': process_single_css_file}
 
 
-def compress_asset(path, minifiers):
-    content = path.read_bytes()
+def compress_asset(path, minifiers, content=None):
+    if content is None:
+        content = path.read_bytes()
     suffix = path.suffix.lower()
     if suffix in ('.json', '.lang'):
         try:
@@ -225,25 +165,16 @@ def atomic_write(path, data):
 
 def convert(root, minify=False, all_assets=False, check=False):
     component = root / 'user_components' / 'http_app'
-    header = component / 'webfiles.h'
+    header = component / 'web_assets.h'
+    binary = component / 'web_assets.bin'
     output = component / 'data' / 'web'
-    if header.is_symlink():
-        raise ValueError(f'Header must not be a symlink: {header}')
-    original = header.read_bytes().decode('utf-8')
-    newline = '\r\n' if '\r\n' in original else '\n'
-    matches, metadata = inspect_header(original)
-    names = [m['name'] for m in matches]
+    if header.is_symlink() or binary.is_symlink():
+        raise ValueError('Embedded output must not be a symlink')
+    names = EMBEDDED_ASSETS
     assets = find_assets(root)
-    for name, line in metadata:
-        if name in assets:
-            raise ValueError(f'Asset {name} at webfiles.h:{line} has a non-byte initializer; '
-                             'refusing to skip an existing asset')
-    if metadata:
-        print('  Preserving non-payload declarations: ' + ', '.join(
-            f'{name} (line {line})' for name, line in metadata))
     missing = [name for name in names if name not in assets or not assets[name][0].is_file()]
     if missing:
-        raise ValueError('Missing web assets for header symbols: ' + ', '.join(missing))
+        raise ValueError('Missing embedded web assets: ' + ', '.join(missing))
     minifiers = load_minifiers() if minify else {}
     selected = list(assets) if all_assets else names
     payloads = {}
@@ -257,20 +188,41 @@ def convert(root, minify=False, all_assets=False, check=False):
             raise ValueError(f'Unsafe output path: {dest}')
         if dest in outputs:
             raise ValueError(f'Duplicate output path: {dest}')
-        payloads[name] = compress_asset(source, minifiers)
+        content = None
+        if name == 'sett_menujson':
+            config = root / 'user_components/ws2812/ws2812_config.h'
+            limit = re.search(r'^#define WS2812_MAX_LEDS (\d+)U?$',
+                              config.read_text(encoding='ascii'), re.MULTILINE)
+            if not limit:
+                raise ValueError(f'Missing WS2812_MAX_LEDS in {config}')
+            schema = json.loads(source.read_bytes())
+            field = next((field for field in schema['sys'] if field['id'] == 'led_cnt'), None)
+            if field is None or field.get('max') != 'WS2812_MAX_LEDS':
+                raise ValueError('Missing WS2812_MAX_LEDS reference in settings schema')
+            field['max'] = int(limit[1])
+            content = json.dumps(schema, ensure_ascii=False).encode('utf-8')
+        payloads[name] = compress_asset(source, minifiers, content)
         outputs[dest] = payloads[name]
         print(f'  {name:24s} {source.stat().st_size:7d} -> {len(payloads[name]):6d} B gzip')
-    # Use offsets in the original text so declarations, comments outside the
-    # initializers, route macros and whitespace remain byte-for-byte identical.
-    parts = []
-    cursor = 0
-    for match in matches:
-        start, end = match.span('body')
-        parts.extend((original[cursor:start], c_array_body(payloads[match['name']], newline)))
-        cursor = end
-    parts.append(original[cursor:])
-    updated = ''.join(parts).encode('utf-8')
-    outputs[header] = updated  # Publish the firmware header last.
+    blob = bytearray()
+    index = [
+        '/* Generated by webConverter.py. Do not edit. */',
+        '#pragma once',
+        '',
+        'extern const char web_assets_start[] asm("_binary_web_assets_bin_start");',
+        '#define WEB_DATA(name) (web_assets_start + WEB_OFFSET_##name)',
+        '#define WEB_SIZE(name) WEB_LENGTH_##name',
+        '',
+    ]
+    for name in names:
+        payload = payloads[name]
+        # Preserve the alignment of the former independent Flash arrays.
+        blob.extend(bytes((-len(blob)) % 4))
+        index.append(f'#define WEB_OFFSET_{name} {len(blob)}')
+        index.append(f'#define WEB_LENGTH_{name} {len(payload)}')
+        blob.extend(payload)
+    outputs[binary] = bytes(blob)
+    outputs[header] = ('\n'.join(index) + '\n').encode('ascii')
     changed = [path for path, data in outputs.items()
                if not path.is_file() or path.read_bytes() != data]
     if check:
@@ -281,19 +233,19 @@ def convert(root, minify=False, all_assets=False, check=False):
             atomic_write(path, outputs[path])
     ignored = sorted(set(assets) - set(names))
     if ignored:
-        print('  Not embedded in header: ' + ', '.join(ignored))
+        print('  Not embedded in bundle: ' + ', '.join(ignored))
     if output.is_dir():
         stale = sorted(path.relative_to(output).as_posix() for path in output.rglob('*.gz')
                        if path.is_file() and path not in outputs)
         if stale:
             print('  Existing unselected gzip files (not deleted): ' + ', '.join(stale))
-    print(f'Embedded: {len(names)} assets, {sum(len(payloads[n]) for n in names)} B gzip; '
+    print(f'Embedded: {len(names)} assets, {len(blob)} B including alignment; '
           f'{len(changed)} output file(s) ' + ('outdated' if check else 'updated'))
     return 1 if check and changed else 0
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Pack McLightingIDF web assets into webfiles.h')
+    parser = argparse.ArgumentParser(description='Pack McLightingIDF web assets into web_assets.bin and web_assets.h')
     parser.add_argument('--repopath', type=Path, default=Path(__file__).resolve().parents[2],
                         help='repository root (default: relative to installed script)')
     parser.add_argument('--minify', action='store_true',

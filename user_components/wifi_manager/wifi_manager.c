@@ -33,6 +33,7 @@
 #include "../http_app/http_app.h"
 #include "../dns_server/dns_server.h"
 #include "wifi_manager.h"
+#include "../../main/memory_diagnostics.h"
 #include "../mqtt_control/mqtt_service.h"
 
 /* Configuration */
@@ -1061,8 +1062,20 @@ void wifi_manager(void *pvParameters)
     msg.param = NULL;
     wm_dispatch(&msg);
 
+#ifdef MEMORY_RESOURCE_DIAGNOSTICS
+    TickType_t last_sample = xTaskGetTickCount();
+    memory_sample("wifi-manager-start");
+#endif
     while (wm_should_run())
     {
+#ifdef MEMORY_RESOURCE_DIAGNOSTICS
+      const TickType_t now = xTaskGetTickCount();
+      if ((TickType_t)(now - last_sample) >= pdMS_TO_TICKS(5000))
+      {
+        last_sample = now;
+        memory_sample("wifi-manager");
+      }
+#endif
       wm_process_pending();
       wm_process_deadlines();
       mqtt_service_reconcile();

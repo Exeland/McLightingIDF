@@ -283,6 +283,9 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
             candidate.mqtt = imported;
     }
     nvs_close(handle);
+    /* Accept legacy counts on load without rewriting the NVS record here. */
+    if (err == ESP_OK && candidate.leds.cnt > WS2812_MAX_LEDS)
+        candidate.leds.cnt = WS2812_MAX_LEDS;
     if (err == ESP_OK && !settings_validate(&candidate))
     {
         err = ESP_ERR_INVALID_ARG;
@@ -367,6 +370,32 @@ esp_err_t app_storage_reset_settings(const t_settings *candidate)
     return err == ESP_OK ? app_storage_write_settings(candidate) : err;
 }
 
+/* This SDK's typed lookup can report NOT_FOUND for an existing value of a
+ * different type. Confirm absence before the map lifecycle can write AUTO. */
+static esp_err_t probe_map_key(nvs_handle handle)
+{
+    size_t length;
+    esp_err_t err = nvs_get_str(handle, MAP_KEY, NULL, &length);
+    if (err != ESP_ERR_NVS_NOT_FOUND)
+        return err == ESP_OK ? ESP_ERR_NVS_TYPE_MISMATCH : err;
+#define PROBE_MAP_TYPE(type, c_type) do { \
+    c_type value; \
+    err = nvs_get_##type(handle, MAP_KEY, &value); \
+    if (err != ESP_ERR_NVS_NOT_FOUND) \
+        return err == ESP_OK ? ESP_ERR_NVS_TYPE_MISMATCH : err; \
+} while (0)
+    PROBE_MAP_TYPE(i8, int8_t);
+    PROBE_MAP_TYPE(u8, uint8_t);
+    PROBE_MAP_TYPE(i16, int16_t);
+    PROBE_MAP_TYPE(u16, uint16_t);
+    PROBE_MAP_TYPE(i32, int32_t);
+    PROBE_MAP_TYPE(u32, uint32_t);
+    PROBE_MAP_TYPE(i64, int64_t);
+    PROBE_MAP_TYPE(u64, uint64_t);
+#undef PROBE_MAP_TYPE
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+
 esp_err_t app_storage_read_led_map(size_t min_length, size_t max_length,
                                    uint8_t **blob, size_t *length,
                                    app_storage_key_state_t *key_state)
@@ -385,6 +414,7 @@ esp_err_t app_storage_read_led_map(size_t min_length, size_t max_length,
 
     size_t size = 0;
     err = nvs_get_blob(handle, MAP_KEY, NULL, &size);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = probe_map_key(handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         *key_state = APP_STORAGE_KEY_ABSENT;
         err = ESP_OK;
@@ -404,7 +434,7 @@ esp_err_t app_storage_read_led_map(size_t min_length, size_t max_length,
                     *blob = buffer;
                     *length = size;
                 } else {
-                    if (err == ESP_ERR_NVS_NOT_FOUND) *key_state = APP_STORAGE_KEY_ABSENT;
+                    if (err == ESP_ERR_NVS_NOT_FOUND) *key_state = APP_STORAGE_KEY_UNKNOWN;
                     free(buffer);
                 }
             }

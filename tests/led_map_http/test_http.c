@@ -25,7 +25,7 @@ static const char *wire_length, *transfer_encoding;
 static uint8_t response[LED_MAP_MAX_BLOB_SIZE + 1U];
 static TickType_t now, rx_step;
 static unsigned socket_timeout_ms = 5000;
-static uint8_t stored_blob[LED_MAP_MAX_BLOB_SIZE];
+static uint8_t stored_blob[LED_MAP_MAX_BLOB_SIZE + 2U];
 static size_t stored_size;
 static led_identify_info_t animator_info = {.device_count = 8, .index = -1};
 static led_identify_result_t animator_result = LED_IDENTIFY_OK;
@@ -69,7 +69,7 @@ void app_storage_unlock(void) {}
 esp_err_t app_storage_read_led_map(size_t low, size_t high, uint8_t **blob,
                                   size_t *length, app_storage_key_state_t *key)
 {
-    assert(low == sizeof(minimum) && high == LED_MAP_MAX_BLOB_SIZE);
+    assert(low == sizeof(minimum) && high == 824);
     *blob = NULL;
     *length = 0;
     *key = APP_STORAGE_KEY_ABSENT;
@@ -237,7 +237,13 @@ int main(void)
     assert(writes == 0 && clears == 0 && submissions == 0);
     authenticated = true;
     request(HTTP_GET, "/ledmap.json", 0, 503);
-    assert(led_map_init() == ESP_OK);
+    assert(led_map_init(8) == ESP_OK);
+    request(HTTP_GET, "/ledmap.json", 0, 200);
+    assert(has("\"stored\":\"present\"") && has("\"ready\":true"));
+    request(HTTP_GET, "/ledmap.bin", 0, 200);
+    assert(sent == 25 && response[0] == 1 && response[1] == 0);
+    request(HTTP_DELETE, "/ledmap.bin", 0, 200);
+    writes = 0;
     request(HTTP_GET, "/ledmap.bin", 0, 404);
     request(HTTP_GET, "/ledmap.json", 0, 200);
     assert(has("\"stored\":\"absent\"") && has("\"version\":0") && has("\"device_count\":8"));

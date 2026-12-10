@@ -2,6 +2,7 @@
 #define WS2812_H_INCLUDED
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -21,8 +22,14 @@ esp_err_t ws2812_init(uint16_t count);
 
 /* pixels contains at least count elements and remains valid until return.
  * UART/GPIO: ESP_OK means the last symbol has left the transmitter;
- * the next call enforces the reset interval. I2S is experimental. */
-esp_err_t ws2812_update(const ws2812_pixel_t *pixels);
+ * the next call enforces the reset interval. I2S is experimental.
+ * allow_recovery permits an underrun retry from the Animator task. */
+esp_err_t ws2812_update(const ws2812_pixel_t *pixels, bool allow_recovery);
+
+#ifdef LED_UART_FIRST_FAULT_DIAGNOSTICS
+/* UART diagnostic build only. Call in task context after ws2812_update. */
+void ws2812_report_first_fault(unsigned mode);
+#endif
 
 #ifdef __cplusplus
 }

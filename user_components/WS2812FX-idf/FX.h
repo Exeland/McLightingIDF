@@ -42,6 +42,8 @@
 #include "colorpalettes.h"
 #include "lib8tion.h"
 #include "noise.h"
+#include "spatial_render.h"
+#include "spatial_effects.h"
 
 // byte exists as std::byte, but that's not included here
 typedef uint8_t byte;
@@ -229,13 +231,36 @@ public:
   WS2812FX(const WS2812FX&) = delete;
   WS2812FX& operator=(const WS2812FX&) = delete;
   static uint16_t usedSegmentData() { return _usedSegmentData; }
+  using Spatial = SpatialRenderer<CRGB>;
+  void setSpatialSource(Spatial::Acquire acquire) { _spatial.setSource(acquire); }
+  // Spatial handlers take the coordinated snapshot and its frame interval path.
+  static bool isSpatialMode(uint8_t mode) {
+    switch (mode) {
+#define WS2812FX_MODE(id, name, handler, en, ru)
+#define WS2812FX_FIRST_MODE WS2812FX_MODE
+#define WS2812FX_SPATIAL_MODE(id, name, handler, en, ru) case FX_MODE_##name: return true;
+#include "ws2812fx_modes.def"
+#undef WS2812FX_SPATIAL_MODE
+#undef WS2812FX_FIRST_MODE
+#undef WS2812FX_MODE
+      default: return false;
+    }
+  }
+  // False means a due spatial frame was skipped because its snapshot was unavailable.
+  bool service();
+
+  // For a scheduled spatial handler. Writes physical logical RGB only;
+  // service() still owns show(), and the usual ABL and HAL apply afterwards.
+  bool renderSpatial(Spatial::Color color, const void *context)
+  {
+    return _spatial.render(_leds, _lengthRaw, color, context);
+  }
 
   // countPixels is the full capacity of the borrowed buffer, including any skipped LED.
   // Null/empty disables rendering. An identical binding leaves the effect state intact.
 
   void
       init(uint16_t countPixels, CRGB *leds, bool skipFirst),
-      service(void),
       blur(uint8_t),
       fill(uint32_t),
       fade_out(uint8_t r),
@@ -320,6 +345,11 @@ public:
   CRGBPalette16 targetPalette;
 
   CRGB *_leds = nullptr;
+  Spatial _spatial;
+  uint16_t mode_spatial(spatial_fx::Effect kind);
+  static CRGB spatial_color(const SpatialFrame &, uint8_t x, uint8_t y, const void *context);
+  uint16_t mode_spatial_line(bool vertical);
+  static uint32_t rainbow_wheel(uint8_t pos);
   uint16_t _length = 0;
   uint16_t _lengthRaw = 0;
   uint16_t _virtualSegmentLength = 0;

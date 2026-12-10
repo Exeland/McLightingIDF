@@ -29,36 +29,42 @@ typedef struct
 {
     led_control_t *control;
     int named;
-} custom_scan_ctx_t;
+    int program;
+    int work_speed;
+} scan_context_t;
 
-typedef bool (*custom_scan_t)(const char **cursor, custom_scan_ctx_t *ctx);
+typedef bool (*scan_value_t)(const char **cursor, scan_context_t *ctx);
 
-static bool scan_state(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_state(const char **cursor, scan_context_t *ctx)
 {
     return json_onoff(cursor, &ctx->control->on);
 }
 
-static bool scan_num_brightness(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_num_brightness(const char **cursor, scan_context_t *ctx)
 {
-    return json_num(cursor, 255, &ctx->control->brightness);
+    int percent;
+    if (!json_num(cursor, 100, &percent))
+        return false;
+    ctx->control->brightness = mqtt_rocket_brightness_from_percent(percent);
+    return true;
 }
 
-static bool scan_num_speed(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_num_speed(const char **cursor, scan_context_t *ctx)
 {
     return json_num(cursor, 255, &ctx->control->speed);
 }
 
-static bool scan_color(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_color(const char **cursor, scan_context_t *ctx)
 {
     return json_rgb(cursor, &ctx->control->color);
 }
 
-static bool scan_effect_id(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_effect_id(const char **cursor, scan_context_t *ctx)
 {
     return json_num(cursor, MODE_COUNT - 1, &ctx->control->mode);
 }
 
-static bool scan_effect(const char **cursor, custom_scan_ctx_t *ctx)
+static bool scan_effect(const char **cursor, scan_context_t *ctx)
 {
     char value[64];
     if (ctx->named >= 0 || !json_name(cursor, value, sizeof(value)))
@@ -72,20 +78,47 @@ static bool scan_effect(const char **cursor, custom_scan_ctx_t *ctx)
     return false;
 }
 
+static bool scan_program(const char **cursor, scan_context_t *ctx)
+{
+    char value[12];
+    return ctx->program < 0 && json_name(cursor, value, sizeof(value)) &&
+           (ctx->program = mqtt_rocket_mode_for_program(value)) >= 0;
+}
+
+static bool scan_work_speed(const char **cursor, scan_context_t *ctx)
+{
+    char value[12];
+    return ctx->work_speed < 0 && json_name(cursor, value, sizeof(value)) &&
+           (ctx->work_speed = mqtt_rocket_speed_for_work_speed(value)) >= 0;
+}
+
+static bool merge_alias(int alias, unsigned field, unsigned *fields, int *value)
+{
+    if (alias < 0)
+        return true;
+    if ((*fields & field) && *value != alias)
+        return false;
+    *value = alias;
+    *fields |= field;
+    return true;
+}
+
 /* Key dispatch table, shell-style: `for` over the rows replaces the key
  * if-chain, the row scanner parses the value. */
 static const struct
 {
     const char *key;
     unsigned field;
-    custom_scan_t scan;
-} custom_keys[] = {
+    scan_value_t scan;
+} command_keys[] = {
     {"state", LED_CONTROL_POWER, scan_state},
     {"brightness", LED_CONTROL_BRIGHTNESS, scan_num_brightness},
     {"speed", LED_CONTROL_SPEED, scan_num_speed},
     {"color", LED_CONTROL_COLOR, scan_color},
     {"effect_id", LED_CONTROL_MODE, scan_effect_id},
     {"effect", 0, scan_effect},
+    {"program", 0, scan_program},
+    {"work_speed", 0, scan_work_speed},
 };
 
 bool mqtt_control_parse(const char *data, size_t length, led_control_t *out)
@@ -97,7 +130,7 @@ bool mqtt_control_parse(const char *data, size_t length, led_control_t *out)
     input[length] = 0;
     const char *cursor = input;
     led_control_t control = {0};
-    custom_scan_ctx_t ctx = {&control, -1};
+    scan_context_t ctx = {&control, -1, -1, -1};
     if (!json_take(&cursor, '{'))
         return false;
     do
@@ -106,27 +139,23 @@ bool mqtt_control_parse(const char *data, size_t length, led_control_t *out)
         size_t row;
         if (!json_name(&cursor, key, sizeof(key)) || !json_take(&cursor, ':'))
             return false;
-        for (row = 0; row < sizeof(custom_keys) / sizeof(custom_keys[0]); ++row)
-            if (strcmp(custom_keys[row].key, key) == 0)
+        for (row = 0; row < sizeof(command_keys) / sizeof(command_keys[0]); ++row)
+            if (strcmp(command_keys[row].key, key) == 0)
                 break;
-        if (row == sizeof(custom_keys) / sizeof(custom_keys[0]) ||
-            !custom_keys[row].scan(&cursor, &ctx) ||
-            (control.fields & custom_keys[row].field))
+        if (row == sizeof(command_keys) / sizeof(command_keys[0]) ||
+            !command_keys[row].scan(&cursor, &ctx) ||
+            (control.fields & command_keys[row].field))
             return false;
-        control.fields |= custom_keys[row].field;
+        control.fields |= command_keys[row].field;
     } while (json_take(&cursor, ','));
     if (!json_take(&cursor, '}'))
         return false;
     json_ws(&cursor);
-    if (*cursor)
+    if (*cursor ||
+        !merge_alias(ctx.named, LED_CONTROL_MODE, &control.fields, &control.mode) ||
+        !merge_alias(ctx.program, LED_CONTROL_MODE, &control.fields, &control.mode) ||
+        !merge_alias(ctx.work_speed, LED_CONTROL_SPEED, &control.fields, &control.speed))
         return false;
-    if (ctx.named >= 0)
-    {
-        if ((control.fields & LED_CONTROL_MODE) && control.mode != ctx.named)
-            return false;
-        control.mode = ctx.named;
-        control.fields |= LED_CONTROL_MODE;
-    }
     *out = control;
     return true;
 }
@@ -136,9 +165,12 @@ size_t mqtt_control_format(const led_control_t *c, char *out, size_t cap)
     if (!c || !out || !cap || c->mode < 0 || c->mode >= MODE_COUNT || !effects[c->mode])
         return 0;
     const char *state = c->on ? "ON" : "OFF";
+    int percent = mqtt_rocket_brightness_to_percent(c->brightness);
+    if (percent < 0)
+        return 0;
     int length = snprintf(out, cap, "{\"state\":\"%s\",\"brightness\":%d,\"speed\":%d,"
                                     "\"color\":{\"r\":%d,\"g\":%d,\"b\":%d},\"effect\":\"%s\",\"effect_id\":%d}",
-                          state, c->brightness, c->speed, (c->color >> 16) & 255, (c->color >> 8) & 255, c->color & 255, effects[c->mode], c->mode);
+                          state, percent, c->speed, (c->color >> 16) & 255, (c->color >> 8) & 255, c->color & 255, effects[c->mode], c->mode);
     return length > 0 && (size_t)length < cap ? (size_t)length : 0;
 }
 
@@ -250,90 +282,6 @@ int mqtt_rocket_brightness_to_percent(int brightness)
     if (brightness < 0 || brightness > 255)
         return -1;
     return (brightness * 100 + 127) / 255;
-}
-
-/* Key/value scanners, one per table row: parse the value after ':' and
- * store it into the control block. Return false on any deviation. */
-static bool rocket_scan_state(const char **cursor, led_control_t *control)
-{
-    return json_onoff(cursor, &control->on);
-}
-
-static bool rocket_scan_brightness(const char **cursor, led_control_t *control)
-{
-    int percent;
-    return json_num(cursor, 100, &percent) &&
-           (control->brightness = mqtt_rocket_brightness_from_percent(percent)) >= 0;
-}
-
-static bool rocket_scan_color(const char **cursor, led_control_t *control)
-{
-    return json_rgb(cursor, &control->color);
-}
-
-static bool rocket_scan_program(const char **cursor, led_control_t *control)
-{
-    char value[12];
-    return json_name(cursor, value, sizeof(value)) &&
-           (control->mode = mqtt_rocket_mode_for_program(value)) >= 0;
-}
-
-static bool rocket_scan_speed_level(const char **cursor, led_control_t *control)
-{
-    char value[12];
-    return json_name(cursor, value, sizeof(value)) &&
-           (control->speed = mqtt_rocket_speed_for_work_speed(value)) >= 0;
-}
-
-/* Key dispatch table, shell-style: `for` over the rows replaces the key
- * if-chain, the row scanner parses the value. */
-typedef bool (*rocket_scan_t)(const char **cursor, led_control_t *control);
-static const struct
-{
-    const char *key;
-    unsigned field;
-    rocket_scan_t scan;
-} rocket_keys[] = {
-    {"state", LED_CONTROL_POWER, rocket_scan_state},
-    {"brightness", LED_CONTROL_BRIGHTNESS, rocket_scan_brightness},
-    {"color", LED_CONTROL_COLOR, rocket_scan_color},
-    {"program", LED_CONTROL_MODE, rocket_scan_program},
-    {"work_speed", LED_CONTROL_SPEED, rocket_scan_speed_level},
-};
-
-bool mqtt_rocket_parse(const char *data, size_t length, led_control_t *out)
-{
-    if (!data || !out || !length || length > MQTT_CONTROL_MAX || memchr(data, 0, length))
-        return false;
-    char input[MQTT_CONTROL_MAX + 1];
-    memcpy(input, data, length);
-    input[length] = 0;
-    const char *cursor = input;
-    led_control_t control = {0};
-    if (!json_take(&cursor, '{'))
-        return false;
-    do
-    {
-        char key[12];
-        size_t row;
-        if (!json_name(&cursor, key, sizeof(key)) || !json_take(&cursor, ':'))
-            return false;
-        for (row = 0; row < sizeof(rocket_keys) / sizeof(rocket_keys[0]); ++row)
-            if (strcmp(rocket_keys[row].key, key) == 0)
-                break;
-        if (row == sizeof(rocket_keys) / sizeof(rocket_keys[0]) ||
-            !rocket_keys[row].scan(&cursor, &control) ||
-            (control.fields & rocket_keys[row].field))
-            return false;
-        control.fields |= rocket_keys[row].field;
-    } while (json_take(&cursor, ','));
-    if (!json_take(&cursor, '}') || !control.fields)
-        return false;
-    json_ws(&cursor);
-    if (*cursor)
-        return false;
-    *out = control;
-    return true;
 }
 
 size_t mqtt_rocket_format(const led_control_t *c, char *out, size_t cap)

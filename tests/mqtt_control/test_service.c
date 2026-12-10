@@ -267,7 +267,7 @@ int main(void)
      * call republishes still reflects the previous accepted state). */
     applied_before = applied;
     state_log_count = online_publishes = 0;
-    send_data(&ev, rocket.topic_set, "{\"speed\":5}", 11);
+    send_data(&ev, rocket.topic_set, "{\"speed\":256}", 13);
     assert(rocket.ready);
     serve_rocket();
     assert(applied == applied_before);

@@ -11,13 +11,12 @@
 </head>
 <body data-page="upgrade" onload="loadLang()">
 <div class="app">
-    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Lab"></span><span class="brand-product">McLighting</span></div></header>
+    <header class="site-header"><div id="status" role="status" aria-live="polite"></div></header>
     <main class="container">
         <div id="overlay"></div>
         <a class="back" href="about.html"><span aria-hidden="true">←</span> <span data-translate="back_about">Back to information</span></a>
         <h1 class="section-title" data-translate="upgrade">Firmware update</h1>
         <p data-translate="upgrade_intro">Select a firmware image and wait for device confirmation.</p>
-        <div id="status" role="status" aria-live="polite"></div>
         <section class="ota-panel">
             <div class="file-picker"><input onchange="file_change()" accept=".bin" id="newfile" type="file"><label id="sel_file" data-translate="sel_file" for="newfile" class="button">Select .bin file</label></div>
             <div class="progress-heading"><label for="progressBar" data-translate="upload_progress">Upload progress</label><output id="progress_value" for="progressBar">0%</output></div>

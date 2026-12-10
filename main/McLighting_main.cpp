@@ -346,7 +346,7 @@ static bool setup_checked(void)
     const bool mqtt_storage_ready = !reset || mqtt_settings_reset() == ESP_OK;
     if (!mqtt_storage_ready)
         ESP_LOGE(TAG, "Could not clear MQTT settings");
-    const esp_err_t map_status = led_map_init();
+    const esp_err_t map_status = led_map_init(settings_get()->leds.cnt);
     if (map_status != ESP_OK) {
         ESP_LOGW(TAG, "LED map unavailable: %d", (int)map_status);
     }

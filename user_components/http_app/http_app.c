@@ -174,11 +174,13 @@ const t_http_page_url http_def_page_urls[] = {
     DEFF_PAGE_URL_LOGINHTML,
     DEFF_PAGE_URL_MODESHTML,
     DEFF_PAGE_URL_SETTINGSHTML,
+    DEFF_PAGE_URL_LEDMAPHTML,
     DEFF_PAGE_URL_UPGRADEHTML,
     DEFF_PAGE_URL_WHEELHTML,
     DEFF_PAGE_URL_CONTROLJS,
     DEFF_PAGE_URL_MODESJS,
     DEFF_PAGE_URL_SETTINGSJS,
+    DEFF_PAGE_URL_LEDMAPJS,
     DEFF_PAGE_URL_SITEJS,
     DEFF_PAGE_URL_UPGRADEJS,
     DEFF_PAGE_URL_WHEELJS,
@@ -391,8 +393,8 @@ void get_json_lang(const char *lang[], size_t *sz)
   if (!http_get_language(&english))
     return;
 
-  *lang = english ? enlang : rulang;
-  *sz = english ? sizeof(enlang) : sizeof(rulang);
+  *lang = english ? WEB_DATA(enlang) : WEB_DATA(rulang);
+  *sz = english ? WEB_SIZE(enlang) : WEB_SIZE(rulang);
 }
 
 static const t_http_response_template *http_get_response_template(int type)
@@ -706,7 +708,7 @@ static esp_err_t http_control_post(httpd_req_t *req)
 }
 
 /* Bound the request before reading form data or allocating profile storage. */
-static bool mqtt_read_form(httpd_req_t *req, char *out)
+static bool http_read_form(httpd_req_t *req, char *out)
 {
   size_t used = 0;
   const TickType_t start = xTaskGetTickCount();
@@ -722,7 +724,7 @@ static bool mqtt_read_form(httpd_req_t *req, char *out)
   return true;
 }
 
-static bool mqtt_form_value(char *out, size_t capacity, const char *encoded)
+static bool http_form_value(char *out, size_t capacity, const char *encoded)
 {
   size_t written = 0;
   while (*encoded) {
@@ -739,6 +741,127 @@ static bool mqtt_form_value(char *out, size_t capacity, const char *encoded)
   }
   out[written] = '\0';
   return true;
+}
+
+typedef enum { WEB_TEXT, WEB_BOOL, WEB_INT } http_setting_type_t;
+typedef struct {
+  const char *key;
+  settings_field_span_t span;
+  http_setting_type_t type;
+  int minimum;
+  int maximum;
+  char *(*enum_value)(int);
+} http_setting_field_t;
+
+#define WEB_FIELD(key, member, type, min, max, lookup) \
+  {key, {offsetof(t_settings, member), sizeof(((t_settings *)0)->member)}, type, min, max, lookup}
+static const http_setting_field_t web_auth[] = {
+  WEB_FIELD("pswd", auth.pswd, WEB_TEXT, 8, 0, NULL)
+};
+static const http_setting_field_t web_ap[] = {
+  WEB_FIELD("ssid", ap.ssid, WEB_TEXT, 1, 0, NULL), WEB_FIELD("pswd", ap.pswd, WEB_TEXT, 8, 1, NULL)
+};
+static const http_setting_field_t web_nw[] = {
+  WEB_FIELD("enbl", nw_enable, WEB_BOOL, 0, 0, NULL), WEB_FIELD("ssid", nw.ssid, WEB_TEXT, 0, 1, NULL),
+  WEB_FIELD("pswd", nw.pswd, WEB_TEXT, 8, 1, NULL)
+};
+static const http_setting_field_t web_sys[] = {
+  WEB_FIELD("lang", lang, WEB_INT, 0, SETTINGS_LANG_COUNT - 1, settings_lang_val_get),
+  WEB_FIELD("led_cnt", leds.cnt, WEB_INT, 1, WS2812_MAX_LEDS, NULL),
+  WEB_FIELD("led_order", leds.order, WEB_INT, 0, SETTINGS_LED_ORDER_COUNT - 1, settings_leds_order_val_get)
+};
+#undef WEB_FIELD
+
+typedef struct {
+  const char *uri;
+  const http_setting_field_t *fields;
+  size_t count;
+} http_settings_route_t;
+static const http_settings_route_t web_settings_routes[] = {
+  {http_sett_authjson_url, web_auth, ARRAY_SIZE(web_auth)},
+  {http_sett_apjson_url, web_ap, ARRAY_SIZE(web_ap)},
+  {http_sett_nwjson_url, web_nw, ARRAY_SIZE(web_nw)},
+  {http_sett_sysjson_url, web_sys, ARRAY_SIZE(web_sys)}
+};
+
+static bool http_setting_value(t_settings *patch, const http_setting_field_t *field, const char *encoded)
+{
+  char *dst = (char *)patch + field->span.offset;
+  if (field->type == WEB_TEXT) {
+    if (!http_form_value(dst, field->span.size, encoded)) return false;
+    return (!*dst && field->maximum == 1) || strlen(dst) >= (size_t)field->minimum;
+  }
+  char value[16];
+  if (!http_form_value(value, sizeof(value), encoded)) return false;
+  if (field->type == WEB_BOOL) {
+    if (strcmp(value, "true") && strcmp(value, "false")) return false;
+    const bool enabled = !strcmp(value, "true");
+    memcpy(dst, &enabled, sizeof(enabled));
+    return true;
+  }
+  int number = 0;
+  if (field->enum_value) {
+    for (number = field->minimum; number <= field->maximum; ++number)
+      if (!strcmp(value, field->enum_value(number))) break;
+  } else {
+    for (const char *p = value; *p; ++p) {
+      if (*p < '0' || *p > '9') return false;
+      number = number * 10 + (*p - '0');
+      if (number > field->maximum) return false;
+    }
+  }
+  if (number < field->minimum || number > field->maximum) return false;
+  memcpy(dst, &number, sizeof(number));
+  return true;
+}
+
+static esp_err_t http_settings_post(httpd_req_t *req)
+{
+  if (!http_led_map_authorized(req)) return http_post_reject(req, false);
+  if (!req->content_len || req->content_len > 512) return http_post_reject(req, false);
+  const http_settings_route_t *section = req->user_ctx;
+  char *form = malloc(req->content_len + 1);
+  t_settings *patch = calloc(1, sizeof(*patch));
+  settings_field_span_t changed[3];
+  size_t count = 0;
+  unsigned seen = 0;
+  esp_err_t err = ESP_ERR_NO_MEM;
+  bool rebuilt = true;
+  if (form && patch) {
+    if (!http_read_form(req, form)) { free(form); free(patch); return ESP_FAIL; }
+    err = ESP_ERR_INVALID_ARG;
+    size_t i;
+    for (char *cursor = form; cursor; ) {
+      char *next = strchr(cursor, '&');
+      if (next) *next++ = '\0';
+      char *value = strchr(cursor, '=');
+      if (!value) goto done;
+      *value++ = '\0';
+      for (i = 0; i < section->count && strcmp(cursor, section->fields[i].key); ++i) {}
+      if (i == section->count || (seen & (1U << i)) ||
+          !http_setting_value(patch, &section->fields[i], value)) goto done;
+      seen |= 1U << i;
+      changed[count++] = section->fields[i].span;
+      cursor = next;
+    }
+    err = settings_commit_fields(patch, changed, count);
+    /* A failed animator rebuild leaves the committed LED count unapplied:
+     * report failure so the client knows a reboot is still required. */
+    if (err == ESP_OK && section->fields == web_sys && (seen & 6U))
+      rebuilt = led_animator_configuration_changed();
+  }
+done:
+  free(form);
+  free(patch);
+  if (err == ESP_OK && !rebuilt)
+    return httpd_resp_send_503(req);
+  if (err == ESP_OK)
+    return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+  if (err == ESP_ERR_INVALID_ARG) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_send(req, NULL, 0);
+  }
+  return http_post_reject(req, true);
 }
 
 static bool mqtt_form_parse(char *form, mqtt_settings_t *cfg)
@@ -766,12 +889,12 @@ static bool mqtt_form_parse(char *form, mqtt_settings_t *cfg)
   else if (!strcmp(values[1], "rocket")) cfg->profile = MQTT_PROFILE_ROCKET;
   else return false;
   mqtt_credentials_t *cred = &cfg->credentials;
-  if (values[5] && !mqtt_form_value(cred->username, sizeof(cred->username), values[5])) return false;
-  if (values[6] && !mqtt_form_value(cred->password, sizeof(cred->password), values[6])) return false;
-  if (values[7] && !mqtt_form_value(cfg->client_id, sizeof(cfg->client_id), values[7])) return false;
+  if (values[5] && !http_form_value(cred->username, sizeof(cred->username), values[5])) return false;
+  if (values[6] && !http_form_value(cred->password, sizeof(cred->password), values[6])) return false;
+  if (values[7] && !http_form_value(cfg->client_id, sizeof(cfg->client_id), values[7])) return false;
   if (cfg->profile == MQTT_PROFILE_ROCKET) return !values[2] && !values[3] && !values[4];
-  if (values[2] && !mqtt_form_value(cfg->host, sizeof(cfg->host), values[2])) return false;
-  if (values[4] && !mqtt_form_value(cfg->base_topic, sizeof(cfg->base_topic), values[4])) return false;
+  if (values[2] && !http_form_value(cfg->host, sizeof(cfg->host), values[2])) return false;
+  if (values[4] && !http_form_value(cfg->base_topic, sizeof(cfg->base_topic), values[4])) return false;
   if (values[3]) {
     unsigned port = 0;
     for (const char *p = values[3]; *p; ++p) {
@@ -792,7 +915,7 @@ static esp_err_t http_mqtt_post(httpd_req_t *req)
   char *form = malloc(req->content_len + 1);
   mqtt_settings_t *cfg = malloc(sizeof(*cfg));
   esp_err_t response = ESP_FAIL;
-  if (form && cfg && mqtt_read_form(req, form)) {
+  if (form && cfg && http_read_form(req, form)) {
     esp_err_t err = mqtt_settings_read(cfg);
     if (err == ESP_OK && !mqtt_form_parse(form, cfg)) err = ESP_ERR_INVALID_ARG;
     if (err == ESP_OK) err = mqtt_settings_write(cfg);
@@ -1052,6 +1175,14 @@ static esp_err_t http_app_register_uri_routes(void)
     }
   }
   memset(&route, 0, sizeof(route));
+  for (i = 0; i < ARRAY_SIZE(web_settings_routes); ++i) {
+    route.uri = web_settings_routes[i].uri;
+    route.method = HTTP_POST;
+    route.handler = http_settings_post;
+    route.user_ctx = (void *)&web_settings_routes[i];
+    if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+  }
+  route.user_ctx = NULL;
   route.uri = CONFIG_WEBAPP_LOCATION "control.json";
   route.method = HTTP_POST;
   route.handler = http_control_post;
@@ -1100,7 +1231,7 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
   }
   config.lru_purge_enable = lru_purge_enable;
   config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) +
-                            5 + HTTP_LED_MAP_ROUTE_COUNT;
+                            5 + HTTP_LED_MAP_ROUTE_COUNT + ARRAY_SIZE(web_settings_routes);
   err = httpd_start(&httpd_handle, &config);
   if (err != ESP_OK)
     goto failed;

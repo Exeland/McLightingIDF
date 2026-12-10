@@ -26,6 +26,8 @@ async function check(locale, status, response) {
     const requests = [];
     const document = {
         documentElement: {},
+        createElement: tagName => ({tagName}),
+        head: {appendChild(element) { assert.equal(element.tagName, 'link'); }},
         getElementById: id => elements[id],
         querySelectorAll: () => labels,
     };

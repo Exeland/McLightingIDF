@@ -1,4 +1,9 @@
 // ID, identifier, handler, English name and Russian name (UTF-8).
+#ifndef WS2812FX_SPATIAL_MODE
+#define WS2812FX_SPATIAL_MODE WS2812FX_MODE
+#define WS2812FX_DEFAULT_SPATIAL_MODE
+#endif
+
 WS2812FX_FIRST_MODE(0, STATIC, mode_static, "Solid", "Постоянный свет")
 WS2812FX_MODE(1, BLINK, mode_blink, "Blink", "Мигание")
 WS2812FX_MODE(2, BREATH, mode_breath, "Breathe", "Дыхание")
@@ -112,3 +117,25 @@ WS2812FX_MODE(109, PHASEDNOISE, mode_phased_noise, "Phased Noise", "Фазовы
 WS2812FX_MODE(110, FLOW, mode_flow, "Flow", "Течение")
 WS2812FX_MODE(111, CHUNCHUN, mode_chunchun, "Chunchun", "Чунчун")
 WS2812FX_MODE(112, DANCING_SHADOWS, mode_dancing_shadows, "Dancing Shadows", "Танцующие тени")
+WS2812FX_SPATIAL_MODE(113, SPATIAL_VERTICAL, mode_spatial_vertical, "2D Vertical Gradient", "2D Вертикальный градиент")
+WS2812FX_SPATIAL_MODE(114, SPATIAL_HORIZONTAL, mode_spatial_horizontal, "2D Horizontal Gradient", "2D Горизонтальный градиент")
+WS2812FX_SPATIAL_MODE(115, SPATIAL_DIAGONAL, mode_spatial_diagonal, "2D Diagonal Gradient", "2D Диагональный градиент")
+WS2812FX_SPATIAL_MODE(116, SPATIAL_RADIAL, mode_spatial_radial, "2D Radial Wave", "2D Радиальная волна")
+WS2812FX_SPATIAL_MODE(117, SPATIAL_ROTATION, mode_spatial_rotation, "2D Rotation", "2D Вращение")
+WS2812FX_SPATIAL_MODE(118, SPATIAL_NOISE, mode_spatial_noise, "2D Noise", "2D Пространственный шум")
+WS2812FX_SPATIAL_MODE(119, SPATIAL_LINE_VERTICAL, mode_spatial_line_vertical, "2D Vertical Line", "2D Вертикальная линия")
+WS2812FX_SPATIAL_MODE(120, SPATIAL_LINE_HORIZONTAL, mode_spatial_line_horizontal, "2D Horizontal Line", "2D Горизонтальная линия")
+
+WS2812FX_SPATIAL_MODE(121, SPATIAL_FIRE, mode_spatial_fire, "2D Fire", "2D Огонь")
+WS2812FX_SPATIAL_MODE(122, SPATIAL_AURORA, mode_spatial_aurora, "2D Aurora", "2D Северное сияние")
+WS2812FX_SPATIAL_MODE(123, SPATIAL_OCEAN, mode_spatial_ocean, "2D Ocean", "2D Океан")
+WS2812FX_SPATIAL_MODE(124, SPATIAL_SUNSET, mode_spatial_sunset, "2D Sunset", "2D Закат")
+WS2812FX_SPATIAL_MODE(125, SPATIAL_PLASMA, mode_spatial_plasma, "2D Plasma", "2D Плазма")
+WS2812FX_SPATIAL_MODE(126, SPATIAL_RINGS, mode_spatial_rings, "2D Rings", "2D Кольца")
+WS2812FX_SPATIAL_MODE(127, SPATIAL_SPIRAL, mode_spatial_spiral, "2D Spiral", "2D Спираль")
+WS2812FX_SPATIAL_MODE(128, SPATIAL_SCANNER, mode_spatial_scanner, "2D Scanner", "2D Сканер")
+
+#ifdef WS2812FX_DEFAULT_SPATIAL_MODE
+#undef WS2812FX_DEFAULT_SPATIAL_MODE
+#undef WS2812FX_SPATIAL_MODE
+#endif

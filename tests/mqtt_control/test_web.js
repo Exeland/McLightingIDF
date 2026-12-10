@@ -1,11 +1,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {gunzipSync} = require('node:zlib');
 
 const source = fs.readFileSync('web_interface/js/settings.js', 'utf8');
 const read = path => JSON.parse(fs.readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
 const fixture = read('tests/mqtt_control/settings_fixture.json');
-const production = read('web_interface/sett_menu.json');
+const index = fs.readFileSync('user_components/http_app/web_assets.h', 'utf8');
+const offset = Number(index.match(/WEB_OFFSET_sett_menujson (\d+)/)[1]);
+const length = Number(index.match(/WEB_LENGTH_sett_menujson (\d+)/)[1]);
+const bundle = fs.readFileSync('user_components/http_app/web_assets.bin');
+const production = JSON.parse(gunzipSync(bundle.subarray(offset, offset + length)));
+assert.equal(production.sys.find(field => field.id === 'led_cnt').max, 128);
 
 function harness(locale, responses) {
     const dict = read('web_interface/lang/' + locale + '.lang');
@@ -29,7 +35,7 @@ function harness(locale, responses) {
             if (response instanceof Error) throw response;
             return structuredClone(response);
         },
-        apiRequest: async (url, opts) => {if (rejectPost) throw Error('HTTP 503'); posts.push([url,new URLSearchParams(opts.body)]); return 'OK';},
+        apiRequest: async (url, opts) => {if (rejectPost && url === 'sett_mqtt.json') throw Error('HTTP 503'); posts.push([url,new URLSearchParams(opts.body)]); return 'OK';},
         apiCommand: async command => {commands.push(command);},
         showMessage: (...args) => notices.push(args), confirm: () => true,
         setTimeout: fn => {poll = fn;}, clearTimeout() {},
@@ -85,7 +91,8 @@ async function device(locale) {
     for (const id of ['auth','ap','nw','sys']) responses['sett_' + id + '.json'] = read('web_interface/sett_' + id + '.json');
     const h = harness(locale,responses);
     await h.run('load()');
-    assert.deepEqual(h.elements.settingsList.children.map(el => el.dataset.group),['auth','ap','nw','mqtt','sys']);
+    assert.deepEqual(h.elements.settingsList.children.map(el => el.dataset.group),['auth','ap','nw','mqtt','leds','map_editor','sys']);
+    assert.equal(h.elements.settingsList.children[5].href,'ledmap.html');
     assert.equal(h.control('mqtt.password').value,'');
     assert.equal(h.run('rows.get("mqtt.password").clear'),undefined);
     assert.equal(h.run('rows.has("mqtt.status")'),false);
@@ -109,13 +116,20 @@ async function device(locale) {
     assert.equal(JSON.stringify(h.exported()).includes('secret'),false);
     assert.equal(h.exported().auth.length,0);
     assert.equal(h.exported().mqtt.some(field => field.id === 'status'),false);
+    assert.ok(!('leds' in h.exported()) && !('map_editor' in h.exported()));
+    for (const count of [127, 128])
+        h.run(`importSettings({sys:[{id:"led_cnt",val:${count}}]})`);
+    for (const count of [129, 384])
+        assert.throws(() => h.run(`importSettings({sys:[{id:"led_cnt",val:${count}}]})`));
     h.run('importSettings({sys:[{id:"led_cnt",val:12}]})');
     await h.run('save()');
     assert.equal(h.posts[1][1].get('password'),'new-secret');
-    assert.deepEqual(h.commands,['set sys.led_cnt 12','save settings']);
+    assert.equal(h.posts[2][0],'sett_sys.json');
+    assert.equal(h.posts[2][1].get('led_cnt'),'12');
+    assert.deepEqual(h.commands,[]);
     h.edit('mqtt.host',{value:'third-broker'});
     await h.run('save()');
-    assert.equal(h.posts[2][1].has('password'),false);
+    assert.equal(h.posts[3][1].has('password'),false);
     h.edit('ap.ssid',{value:'changed'});
     h.edit('mqtt.host',{value:'try-again'});
     h.failPost();
@@ -124,9 +138,32 @@ async function device(locale) {
     assert.ok(h.elements.settings_notice.textContent.includes('1/2'));
 }
 
-(async () => {
+async function viewVariants() {
+    const config = structuredClone(fixture);
+    const responses = {'sett_menu.json':config,
+        'sett_fixture.json':{tag:'test',level:2,gate:false,style:'a',details:'',version:'1.0'},
+        'sett_sample.json':{foo:7}};
+    const h = harness('en',responses);
+    h.run('settingsViews.set("sample", "sample.html");');
+    config.meta.sample = {load:{url:'sett_sample.json'},save:{url:'sett_sample.json',transport:'form',include:[]}};
+    config.sample = [{id:'foo',html:'inpt',type:'num',label:'Foo',val:7,min:1,max:10,step:1}];
+    config.menu[0].val = [{id:'go',view:'sample',label:'Original'},'sample','test_device',
+        {id:'other',view:'sample',label:'Other link'}];
+    await h.run('load()');
+    assert.deepEqual(h.elements.settingsList.children.map(el => el.dataset.group),['go','sample','test_device','other']);
+    assert.equal(h.elements.settingsList.children[0].href,'sample.html');
+    assert.equal(h.elements.settingsList.children[3].href,'sample.html');
+    config.menu[0].val = ['test_device',{id:'go',view:'sample',label:'Renamed'},'sample'];
+    await h.run('load()');
+    assert.deepEqual(h.elements.settingsList.children.map(el => el.dataset.group),['test_device','go','sample']);
+    assert.equal(h.elements.settingsList.children[1].firstChild.textContent,'Renamed');
+    assert.equal(h.control('sample.foo').value,7);
+}
+
+module.exports = (async () => {
     await unknownSection();
+    await viewVariants();
     await device('ru');
     await device('en');
     console.log('PASS unknown schema and MQTT settings RU/EN');
-})().catch(err => {console.error(err); process.exitCode = 1;});
+})();

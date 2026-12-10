@@ -8,23 +8,47 @@
     <link rel="stylesheet" href="style.css">
     <script src="js/site.js"></script>
     <script src="js/control.js"></script>
+    <script src="js/wheel.js"></script>
     <script src="js/modes.js"></script>
 </head>
 <body data-page="modes" onload="loadLang()">
 <div class="app">
-    <header class="site-header"><div class="brand"><span class="brand-logo" role="img" aria-label="Exeland Lab"></span><span class="brand-product">McLighting</span></div><div id="menuList"></div></header>
+    <header class="site-header"><div id="status" role="status" aria-live="polite"></div><div id="menuList"></div></header>
     <main class="container">
         <h1 class="sr-only" data-translate="modes">Modes</h1>
-        <div id="status" role="status" aria-live="polite"></div>
-        <label><input id="lightPower" type="checkbox" disabled><span data-translate="light_power">Light power</span></label>
+        <label class="power-control">
+            <span class="power-label"><span class="power-icon" aria-hidden="true"></span><span data-translate="light_power">Light</span></span>
+            <input id="lightPower" class="power-input" type="checkbox" role="switch" disabled>
+            <span class="power-switch" aria-hidden="true"><span class="power-on" data-translate="light_on">On</span><span class="power-off" data-translate="light_off">Off</span><span class="power-unknown">—</span><span class="power-thumb"></span></span>
+        </label>
         <section class="panel control-panel" aria-labelledby="controls-title">
             <h2 class="sr-only" id="controls-title" data-translate="light_controls">Light controls</h2>
             <div id="sliders"></div>
         </section>
-        <section class="effects-panel" aria-labelledby="effects-title">
-            <div class="section-heading"><h2 id="effects-title" class="section-title" data-translate="effects">Effects</h2><span id="effect_count" class="count"></span></div>
-            <div id="modes" data-translate="loading">Loading…</div>
-        </section>
+        <details class="color-section" open>
+            <summary><span id="color-title" data-translate="wheel">Color</span></summary>
+            <div class="color-content">
+                <section class="wheel-panel panel" aria-labelledby="color-title">
+                    <div class="wheel-visual"><canvas id="myCanvas" width="360" height="360"></canvas><span id="wheel_marker" hidden></span></div>
+                    <div class="rgb-panel">
+                        <div class="card-panel" id="sel_color" aria-live="polite">—</div>
+                        <div class="rgb-row"><label for="rgb_r">R</label><input id="rgb_r" type="number" min="0" max="255" step="1" inputmode="numeric" disabled></div>
+                        <div class="rgb-row"><label for="rgb_g">G</label><input id="rgb_g" type="number" min="0" max="255" step="1" inputmode="numeric" disabled></div>
+                        <div class="rgb-row"><label for="rgb_b">B</label><input id="rgb_b" type="number" min="0" max="255" step="1" inputmode="numeric" disabled></div>
+                    </div>
+                </section>
+                <h2 class="section-title" data-translate="palette">Palette</h2>
+                <div id="colorPalette"></div>
+            </div>
+        </details>
+        <details class="effects-panel collapsible-effects" open>
+            <summary><span data-translate="linear_effects">Linear effects (1D)</span><span id="effect_count" class="count"></span></summary>
+            <div id="modes" class="effect-list" data-translate="loading">Loading…</div>
+        </details>
+        <details class="effects-panel collapsible-effects" open>
+            <summary><span data-translate="spatial_effects">Spatial effects (2D)</span><span id="spatial_effect_count" class="count"></span></summary>
+            <div id="spatial_modes" class="effect-list" data-translate="loading">Loading…</div>
+        </details>
     </main>
     <footer class="site-footer"><span>© Exeland Labs</span><span id="logoutSlot"></span></footer>
 </div>

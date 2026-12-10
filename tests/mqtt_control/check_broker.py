@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--topic", help="device base topic")
     parser.add_argument("--username")
     parser.add_argument("--timeout", type=float)
-    parser.add_argument("--set-brightness", type=int, choices=range(256), metavar="0..255",
+    parser.add_argument("--set-brightness", type=int, choices=range(101), metavar="0..100",
                         help="change the device brightness and then restore it")
     args = parser.parse_args()
     config = {}
@@ -109,7 +109,7 @@ def main():
 
     def brightness(payload):
         value = json.loads(payload)["brightness"]
-        if type(value) is not int or not 0 <= value <= 255:
+        if type(value) is not int or not 0 <= value <= 100:
             raise ValueError("state has invalid brightness")
         return value
 

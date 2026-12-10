@@ -21,13 +21,24 @@ flags=(-std=c11 -g -Wall -Wextra -Werror -pthread "${extra[@]}")
     -c user_components/settings/settings.c -o "$out/settings.o"
 "${CC:-cc}" "${flags[@]}" "${includes[@]}" tests/led_map/test_led_map.c \
     "$out/led_map.o" "$out/app_storage.o" "$out/settings.o" -o "$out/test_led_map.exe"
-printf '#include "led_map.h"\nesp_err_t (*init_map)() = led_map_init;\n' |
+printf '#include "led_map.h"\nesp_err_t (*init_map)(uint16_t) = led_map_init;\n' |
     "${CXX:-c++}" -std=c++11 -Wall -Werror "${includes[@]}" -x c++ -fsyntax-only -
 
 for scenario in codec fresh missing-key sync-fail state-oom mutex-oom load-oom \
     open-error size-error read-error read-disappeared type-error wrong-type-hidden \
-    bad-size bad-header version-error storage settings-storage concurrent concurrent-init; do
+    bad-size legacy-map legacy-replace legacy-corrupt bad-header version-error storage settings-storage concurrent concurrent-init; do
     "$out/test_led_map.exe" "$scenario"
 done
 "$out/test_led_map.exe" persist-write "$out/map.bin"
 "$out/test_led_map.exe" persist-read "$out/map.bin"
+"$out/test_led_map.exe" auto-create "$out/auto.bin"
+"$out/test_led_map.exe" auto-reload "$out/auto.bin"
+"$out/test_led_map.exe" auto-corrupt "$out/auto.bin"
+"$out/test_led_map.exe" auto-write-error "$out/auto.bin"
+"$out/test_led_map.exe" auto-reload "$out/auto.bin"
+cp "$out/auto.bin" "$out/auto-commit.bin"
+"$out/test_led_map.exe" auto-commit-error "$out/auto-commit.bin"
+"$out/test_led_map.exe" auto-reload-small "$out/auto-commit.bin"
+"$out/test_led_map.exe" auto-resize "$out/auto.bin"
+"$out/test_led_map.exe" auto-user "$out/auto.bin"
+"$out/test_led_map.exe" auto-user-reboot "$out/auto.bin"
