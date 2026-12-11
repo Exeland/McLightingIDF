@@ -1,5 +1,10 @@
 /* Shared transport and page helpers. Keep all routes relative to the WEB root. */
 'use strict';
+
+{
+    const tokens = navigator.userAgent.split(/\s+/);
+    document.documentElement.classList.toggle('app-mode', tokens.includes('McLightingApp/1'));
+}
 let langJson = {};
 // Inline brand icon avoids adding a resource route to the embedded HTTP server.
 const brandIcon = document.createElement('link');

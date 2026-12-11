@@ -12,7 +12,8 @@
 <body data-page="ledmap" onload="loadLang()">
 <div class="app">
     <header class="site-header"><div id="status" role="status" aria-live="polite"></div><div id="menuList"></div></header>
-    <main class="container map-editor" id="ledMapView" hidden></main>
+    <main id="ledMapView" hidden>
+    <div class="container map-editor" id="ledMapEditor"></div>
     <template id="ledMapTemplate">
         <div class="map-heading"><button type="button" data-action="back" aria-label="Back">←</button><h1 data-text="map_title"></h1></div>
         <fieldset class="map-fields" disabled>
@@ -39,6 +40,7 @@
                 <output data-role="zoom" data-title="map_zoom">100%</output>
                 <button type="button" data-action="zoom-in" data-title="map_zoom_in"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14 M12 5v14"/></svg></button>
                 <button type="button" data-action="fit" data-title="map_fit"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5 M9 9h6v6H9z"/></svg></button>
+                <button type="button" data-action="crop" data-title="map_crop" disabled><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 3v15h15 M3 6h15v15"/></svg></button>
                 <button type="button" data-action="hand" data-title="map_hand" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 13V6a1.5 1.5 0 013 0v5-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v6-3a1.5 1.5 0 013 0v6a6 6 0 01-6 6h-2a6 6 0 01-5-3l-3-4a1.5 1.5 0 012-2l2 2"/></svg></button>
                 <button type="button" data-action="full" data-title="map_full" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5"/></svg></button>
                 <button type="button" data-action="identify" data-title="map_identify" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v4m0 10v4M3 12h4m10 0h4 M12 8a4 4 0 100 8 4 4 0 000-8z"/></svg><span data-text="map_identify"></span></button>
@@ -86,6 +88,7 @@
                 </div>
             </details>
         </fieldset>
+        <button type="button" data-action="scan-open" data-needs-map data-text="camera_scan"></button>
         <details class="settings-section"><summary data-text="map_manage"></summary>
             <div class="map-panel"><button type="button" data-action="new" data-needs-map data-text="map_new"></button>
                 <button type="button" data-action="read" data-text="map_read"></button>
@@ -96,6 +99,78 @@
         <div class="map-actions"><button type="button" class="primary" data-action="save" data-needs-map data-text="save"></button><button type="button" data-action="cancel" data-text="map_cancel"></button></div>
         <dialog><p data-text="map_leave_question"></p><div class="map-panel"><button type="button" data-action="leave-save" data-text="map_save_exit"></button><button type="button" data-action="leave-discard" data-text="map_discard"></button><button type="button" data-action="leave-cancel" data-text="map_cancel"></button></div></dialog>
     </template>
+    <section id="ledMapScanView" class="scan-screen" data-camera hidden>
+        <section class="scan-workspace">
+            <div class="map-heading"><button type="button" data-camera-role="back" data-title="map_back">←</button><h1 data-text="camera_scan"></h1></div>
+            <div class="scan-status-line"><output data-camera-role="status" role="status"></output><output data-camera-role="grid-size"></output>
+                <button type="button" data-camera-role="capture" data-text="camera_capture" disabled></button>
+                <button type="button" data-camera-role="resume" data-text="camera_resume" hidden></button></div>
+            <div class="scan-stage">
+                <canvas data-camera-role="preview" data-title="camera_preview" role="img" width="0" height="0" hidden></canvas>
+                <canvas data-camera-role="scan-image" data-title="camera_preview" role="img" hidden></canvas>
+                <canvas data-camera-role="scan-markers" aria-hidden="true" hidden></canvas>
+            </div>
+            <div class="scan-buttons">
+                <button type="button" data-camera-role="scan-start" data-text="camera_scan_start"></button>
+                <button type="button" data-camera-role="scan-stop" data-text="camera_scan_stop" disabled></button>
+            </div>
+            <div class="scan-progress">
+                <output data-camera-role="scan-index"></output>
+                <progress data-camera-role="scan-progress" value="0" max="1" data-title="camera_scan_progress"></progress>
+                <output data-camera-role="scan-count">0 / 0</output>
+            </div>
+            <output class="scan-stats" data-camera-role="scan-stats"></output>
+            <p class="scan-message" data-camera-role="scan-status" role="status" tabindex="0"></p>
+            <div class="scan-layers">
+                <label><input data-camera-role="layer-grid" type="checkbox" checked><span data-text="camera_scan_grid"></span></label>
+                <label><input data-camera-role="layer-numbers" type="checkbox" checked><span data-text="camera_scan_numbers"></span></label>
+                <label><input data-camera-role="layer-points" type="checkbox" checked><span data-text="camera_scan_points"></span></label>
+            </div>
+        </section>
+        <div class="scan-options">
+            <details class="settings-section"><summary data-text="camera_scan_camera_settings"></summary>
+                <div class="map-panel">
+                    <p data-camera-role="app" hidden></p>
+                    <label><span data-text="camera_url"></span><input data-camera-role="url" type="url" autocomplete="off"></label>
+                    <label hidden><span data-text="camera_device"></span><select data-camera-role="device"></select></label>
+                    <label hidden><span data-text="camera_resolution"></span><select data-camera-role="resolution"></select></label>
+                    <button type="button" data-camera-role="connect"></button>
+                    <output data-camera-role="metrics"></output>
+                </div>
+            </details>
+            <details class="settings-section"><summary data-text="camera_scan_settings"></summary>
+                <fieldset data-camera-role="scan-settings" class="map-panel">
+                    <label><span data-text="camera_scan_nx"></span><input data-camera-role="scan-nx" type="number" min="16" max="128" value="60" required></label>
+                    <label><span data-text="camera_scan_delay"></span><input data-camera-role="scan-delay" type="number" min="100" max="2000" value="400" required></label>
+                    <label><span data-text="camera_scan_threshold"></span><input data-camera-role="scan-threshold" type="number" min="1" max="255" value="20" required></label>
+                    <label><span data-text="camera_scan_algorithm"></span><select data-camera-role="scan-algorithm">
+                        <option value="global" data-text="camera_scan_global"></option>
+                        <option value="ambiguity" data-text="camera_scan_ambiguity"></option>
+                    </select></label>
+                </fieldset>
+            </details>
+            <details class="settings-section" data-camera-role="diagnostics"><summary data-text="camera_scan_diagnostics"></summary>
+                <div class="map-panel scan-diagnostics">
+                    <label><span data-text="camera_scan_physical"></span><input data-camera-role="diag-index" type="number" min="0" max="127" value="0" required></label>
+                    <button type="button" data-camera-role="diag-start" data-text="camera_scan_measure"></button>
+                    <output data-camera-role="diag-values"></output>
+                    <figure hidden><figcaption data-text="camera_scan_background"></figcaption><canvas data-camera-role="diag-background"></canvas></figure>
+                    <figure hidden><figcaption data-text="camera_scan_current"></figcaption><canvas data-camera-role="diag-current"></canvas></figure>
+                    <figure hidden><figcaption data-text="camera_scan_delta"></figcaption><canvas data-camera-role="diag-delta"></canvas></figure>
+                </div>
+            </details>
+            <details class="settings-section"><summary data-text="camera_scan_results"></summary>
+                <div class="map-panel">
+                    <div class="scan-result-lists" data-camera-role="scan-results"></div>
+                    <button type="button" data-camera-role="scan-repeat" data-text="camera_scan_repeat" disabled></button>
+                    <button type="button" data-camera-role="scan-apply" data-text="camera_scan_apply" disabled></button>
+                    <label class="scan-crop"><input type="checkbox" data-camera-role="scan-crop" checked><span data-text="camera_scan_crop"></span></label>
+                </div>
+            </details>
+        </div>
+        <button type="button" class="scan-floating-stop" data-camera-role="floating-stop" data-text="camera_scan_stop" hidden></button>
+    </section>
+    </main>
     <footer class="site-footer"><span>© Exeland Labs</span><span id="logoutSlot"></span></footer>
 </div>
 </body>

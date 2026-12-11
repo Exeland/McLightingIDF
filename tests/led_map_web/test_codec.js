@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const {LedMap, MapHttp, MapIdentify} = require('../../web_interface/js/ledmap.js');
+const {LedMap} = require('../../web_interface/js/ledmap_model');
+const {MapHttp, MapIdentify} = require('../../web_interface/js/ledmap_http');
 
 const golden = Uint8Array.from([1,0,3,0,0,1,2,0,255,1,0,0,0,0,5]);
 assert.deepEqual(LedMap.encode(LedMap.decode(golden)),golden);

@@ -38,6 +38,11 @@ EMBEDDED_ASSETS = (
     'settingsjs', 'ledmapjs', 'sitejs', 'upgradejs', 'wheeljs', 'sett_menujson',
     'enlang', 'rulang',
 )
+# Keep a single firmware route for LED Map. Order files by their dependencies.
+LEDMAP_SOURCES = (
+    'ledmap_modeljs', 'ledmap_canvasjs', 'ledmap_httpjs',
+    'ledmap_scanjs', 'ledmap_camerajs', 'ledmapjs',
+)
 JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+', re.DOTALL)
 
 
@@ -172,11 +177,12 @@ def convert(root, minify=False, all_assets=False, check=False):
         raise ValueError('Embedded output must not be a symlink')
     names = EMBEDDED_ASSETS
     assets = find_assets(root)
-    missing = [name for name in names if name not in assets or not assets[name][0].is_file()]
+    required = names + LEDMAP_SOURCES[:-1]
+    missing = [name for name in required if name not in assets or not assets[name][0].is_file()]
     if missing:
         raise ValueError('Missing embedded web assets: ' + ', '.join(missing))
     minifiers = load_minifiers() if minify else {}
-    selected = list(assets) if all_assets else names
+    selected = [name for name in assets if name not in LEDMAP_SOURCES[:-1]] if all_assets else names
     payloads = {}
     outputs = {}
     # Preflight all inputs and build every payload before touching output files.
@@ -189,7 +195,9 @@ def convert(root, minify=False, all_assets=False, check=False):
         if dest in outputs:
             raise ValueError(f'Duplicate output path: {dest}')
         content = None
-        if name == 'sett_menujson':
+        if name == 'ledmapjs':
+            content = b'\n'.join(assets[part][0].read_bytes() for part in LEDMAP_SOURCES)
+        elif name == 'sett_menujson':
             config = root / 'user_components/ws2812/ws2812_config.h'
             limit = re.search(r'^#define WS2812_MAX_LEDS (\d+)U?$',
                               config.read_text(encoding='ascii'), re.MULTILINE)

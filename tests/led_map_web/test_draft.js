@@ -2,7 +2,7 @@
 /* Unit checks for the LED-MAP-003B draft state machine. Run from the repo root:
    node tests/led_map_web/test_draft.js */
 const assert = require('node:assert/strict');
-const {LedMap, MapDraft, mapLinks, lineCells} = require('../../web_interface/js/ledmap.js');
+const {LedMap, MapDraft, mapLinks, lineCells} = require('../../web_interface/js/ledmap_model');
 
 let done = 0;
 function check(name, fn) {
@@ -252,6 +252,34 @@ check('history is capped at 100 entries', () => {
     }
     assert.equal(d.undoStack.length, 100);
     assert.equal(d.canRedo(), false);
+});
+
+check('crop removes only outer padding and keeps indices, overlaps and cursor through Undo/Redo', () => {
+    const map = {width:12, height:10, points:[null,[2,3],null,[7,6],[2,3],null]};
+    const draft = MapDraft.from(map);
+    draft.setCursor(3);
+    assert.equal(draft.applyCrop(), true);
+    const cropped = {width:6, height:4, points:[null,[0,0],null,[5,3],[0,0],null]};
+    assert.deepEqual(draft.map(), cropped);
+    assert.equal(draft.cursor, 3);
+    assert.equal(draft.applyCrop(), false);
+    assert.equal(draft.undo(), true);
+    assert.deepEqual(draft.map(), map);
+    assert.equal(draft.canUndo(), false);
+    assert.equal(draft.redo(), true);
+    assert.deepEqual(draft.map(), cropped);
+    assert.equal(draft.cursor, 3);
+});
+
+check('crop handles empty, already tight and single-LED maps', () => {
+    const empty = MapDraft.empty(4);
+    assert.equal(empty.applyCrop(), false);
+    assert.equal(empty.canUndo(), false);
+    const tight = {width:4, height:4, points:[[0,3],null,[3,0]]};
+    assert.equal(LedMap.crop(tight), tight);
+    const single = {width:8, height:12, points:[null,null,[7,5]]};
+    assert.deepEqual(LedMap.crop(single), {width:1, height:1, points:[null,null,[0,0]]});
+    assert.deepEqual(single.points, [null,null,[7,5]]);
 });
 
 console.log('PASS', done, 'MapDraft checks');

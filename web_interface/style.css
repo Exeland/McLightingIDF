@@ -241,6 +241,46 @@ body[data-page="upgrade"] .site-header {padding-bottom:5px}
 .map-panel label {display:grid;gap:4px;min-width:0;font-size:13px}
 .map-panel label:first-child,.map-panel label:has([name=order]),.map-panel textarea,.map-panel [data-action=generate] {grid-column:1/-1}
 .map-panel input,.map-panel select {width:100%;min-width:0}
+[data-camera] .map-panel :is(label,p,canvas,output) {grid-column:1/-1}
+[data-camera] p {margin:0}
+[data-camera] canvas {display:block;width:100%;height:auto}
+[data-camera-role=metrics]:empty {display:none}
+.app:has(.scan-screen:not([hidden])) > :is(.site-header,.site-footer) {display:none}
+.scan-screen {width:100%;max-width:590px;min-width:0;margin-inline:auto;padding-inline:8px}
+.scan-workspace {height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1.8rem minmax(0,1fr) auto auto 1.4em 2.8em auto;gap:4px;padding-block:4px}
+.scan-workspace .map-heading h1 {font-size:clamp(1rem,4vw,1.3rem);margin-block:0}
+.scan-stage {position:relative;width:100%;min-width:0;min-height:0;overflow:hidden;background:#171d29}
+[data-camera] .scan-stage canvas {position:absolute;inset:0;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;object-position:center}
+[data-camera-role=scan-markers] {pointer-events:none}
+.scan-buttons,.scan-progress,.scan-status-line {display:flex;align-items:center;gap:8px}
+.scan-buttons button {flex:1}
+.scan-progress progress {min-width:0;flex:1;margin:0}
+.scan-progress output {min-width:4.7em;text-align:center;white-space:nowrap}
+.scan-status-line {justify-content:space-between}
+.scan-status-line button {min-height:0;padding:3px 6px;white-space:nowrap;flex-shrink:0;font-size:clamp(10px,3vw,13px)}
+.scan-floating-stop {position:fixed;right:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:2}
+.scan-status-line output {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-stats {font-size:.8rem;white-space:nowrap;overflow:auto;scrollbar-width:none;font-variant-numeric:tabular-nums}
+.scan-message {margin:0;overflow:auto;font-size:.85rem;line-height:1.35}
+.scan-options {display:grid;gap:8px;padding-block:8px}
+.scan-layers {display:flex;flex-wrap:wrap;gap:2px 10px;font-size:.85rem}
+.scan-layers label {display:flex;align-items:center;gap:4px}
+.scan-layers input {width:auto;min-width:0;margin:0}
+.scan-options fieldset {border:0;margin:0;min-width:0}
+.scan-options .scan-crop {grid-column:1/-1;display:flex;align-items:center}
+.scan-options .scan-crop input {width:auto;margin:0}
+.scan-result-lists,.scan-diagnostics figure {grid-column:1/-1;min-width:0;overflow-wrap:anywhere}
+.scan-diagnostics figure {margin:0}
+[data-camera-role=diag-delta] {image-rendering:pixelated}
+@media (max-height:300px) {
+    .scan-workspace {grid-template-rows:auto 1.8rem minmax(0,1fr) auto auto 1.2em 1.4em auto;gap:2px}
+}
+@media (max-height:240px) {
+    .scan-workspace {grid-template-rows:auto 22px minmax(0,1fr) auto auto 1.2em 1.2em auto;padding-block:2px}
+    .scan-workspace .map-heading {padding-bottom:2px}
+    .scan-workspace :is(.map-heading,.scan-buttons) button {min-height:32px;padding-block:2px}
+    .scan-layers {font-size:.75rem}
+}
 .map-cell h2 {margin:0;padding:9px 10px;background:var(--section);font-size:14px;color:var(--navy)}
 .map-cell-body {display:grid;gap:6px;padding:8px}
 .map-cell-assignments {display:flex;flex-wrap:wrap;align-content:start;gap:4px;max-height:100px;overflow:auto;font-size:13px}
