@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "animator_modulation.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,50 @@ bool led_animator_apply_control(const led_control_t *control,
                                 const uint32_t *generation, uint32_t expected);
 bool led_animator_applied_control(led_control_t *control);
 
+#define LED_REALTIME_FIELDS (LED_CONTROL_SPEED | LED_CONTROL_BRIGHTNESS | LED_CONTROL_COLOR)
+#define LED_REALTIME_TIMEOUT_MS 500U
+#define LED_DIRECT_PREPARE_MS 15000U
+typedef struct {
+    uint32_t accepted, rejected, applied, superseded, timeouts;
+    uint32_t last_apply_ticks, max_apply_ticks, frames_ok;
+} led_realtime_stats_t;
+
+enum { DIRECT_SPEED = 1, DIRECT_BRIGHTNESS = 2, DIRECT_RGB = 4, DIRECT_ALL = 7 };
+enum { LED_UDP_MAX = 512, LED_UDP_PORT = 4210, LED_UDP_VERSION = 1 };
+typedef struct {
+    const char *end_reason;
+    uint32_t session_id, last_sequence, duration_ms, last_packet_age_ms, max_packet_gap_ms;
+    uint32_t rx_valid, rx_invalid, rx_sequence_errors, rx_token_errors, rx_ip_errors;
+} led_udp_session_end_t;
+
+typedef struct {
+    uint32_t received, valid, applied, duplicate, stale, format, auth, timeouts, sequence;
+    bool active;
+    led_udp_session_end_t last_end;
+} led_udp_stats_t;
+uint32_t led_animator_udp_begin(uint32_t ip, const char token[33]);
+uint32_t led_animator_direct_begin(uint32_t ip, uint32_t stream, const char token[33], unsigned mask);
+void led_animator_udp_receive(uint32_t ip, const char *token, uint32_t session,
+                              uint32_t sequence, const modulation_command_t *mod,
+                              const led_control_t *snapshot);
+bool led_animator_http_submit(uint32_t ip, uint32_t session, uint32_t sequence,
+                              const led_control_t *control, const modulation_command_t *mod);
+bool led_animator_udp_end(uint32_t ip, uint32_t session);
+void led_animator_udp_cancel(void);
+void led_animator_udp_stats(led_udp_stats_t *stats);
+
+uint32_t led_animator_realtime_begin(void);
+bool led_animator_realtime_update(uint32_t session, uint32_t sequence, const led_control_t *control);
+/* The HTTP parser validates the modulation descriptor before submission.
+ * Empty control plus MOD_NONE represents keepalive. */
+bool led_animator_realtime_submit(uint32_t session, uint32_t sequence,
+                                  const led_control_t *control, const modulation_command_t *mod);
+bool led_animator_realtime_end(uint32_t session);
+/* WEB authentication owns only the HTTP realtime transport. */
+void led_animator_http_realtime_cancel(void);
+void led_animator_realtime_rejected(void);
+void led_animator_realtime_stats(led_realtime_stats_t *stats);
+
 int led_animator_getmode(void);
 void led_animator_getcolor(int *r, int *g, int *b);
 int led_animator_getbrightness(void);
@@ -78,6 +123,7 @@ typedef struct {
     uint16_t device_count;
     int index;
     uint8_t brightness;
+    uint32_t color; /* Applied RGB bytes after the brightness limit. */
     uint32_t remaining_ms;
     uint32_t pending_id;
     uint32_t last_id;
@@ -89,6 +135,9 @@ bool led_animator_identify_info(led_identify_info_t *info);
 led_identify_result_t led_animator_identify(led_identify_command_t command,
                                             uint16_t index, uint8_t brightness,
                                             uint32_t *id);
+led_identify_result_t led_animator_identify_color(led_identify_command_t command,
+                                                 uint16_t index, uint8_t brightness,
+                                                 uint32_t color, uint32_t *id);
 /* Applied a committed LED count or colour order change: cancels an identify
  * session and rebuilds the animator (buffers, driver, FX) without a reboot.
  * False means the settings could not be applied to the running output. */

@@ -159,22 +159,22 @@ public:
         options &= ~(0x01 << n);
       }
     }
-    bool getOption(uint8_t n) {
+    bool getOption(uint8_t n) const {
       return ((options >> n) & 0x01);
     }
     bool isSelected() {
       return getOption(0);
     }
-    bool isActive() {
+    bool isActive() const {
       return stop > start;
     }
-    uint16_t length() {
+    uint16_t length() const {
       return stop - start;
     }
-    uint16_t groupLength() {
+    uint16_t groupLength() const {
       return (grouping ? grouping : 1) + spacing;
     }
-    uint16_t virtualLength() {
+    uint16_t virtualLength() const {
       uint16_t groupLen = groupLength();
       if (!isActive()) return 0;
       uint16_t vLength = (length() + groupLen - 1) / groupLen;
@@ -186,6 +186,10 @@ public:
 
   // segment runtime parameters
   typedef struct Segment_runtime {
+    enum class SpeedTiming : uint8_t {
+      Fixed, Spatial, Sparkle, StrobePause, Android, Chase, ChaseRandom, LightningPause
+    };
+
     uint32_t next_time = 0;
     uint32_t step = 0;
     uint32_t call = 0;
@@ -197,6 +201,13 @@ public:
     uint8_t *data = nullptr;
     bool scheduled = false;
     bool allocationFailed = false;
+    bool repaintStatic = false;
+    SpeedTiming speedTiming = SpeedTiming::Fixed;
+    uint8_t timingSample = 0;
+    uint16_t intervalMs = 0;
+    uint32_t intervalAnchor = 0;
+    uint32_t remainingStep = 0;
+    uint16_t phaseOffset = 0;
 
     Segment_runtime() = default;
     ~Segment_runtime() { deallocateData(); }
@@ -270,6 +281,9 @@ public:
       setSpeed(uint32_t s),
       setSpeed(uint8_t slot, uint32_t s),
       setBrightness(uint8_t b),
+      setDynamicBrightness(uint8_t brightness),
+      setDynamicColor(uint8_t segment, uint32_t primary),
+      setDynamicSpeed(uint8_t segment, uint8_t speed),
       setRange(uint16_t i, uint16_t i2, uint32_t col),
       setShowCallback(show_callback cb),
       setTransitionMode(bool t),
@@ -376,7 +390,9 @@ public:
 
   bool _skipFirstMode = false;
   bool _triggered = false;
+  bool _showRequested = false;
   bool _hasShown = false;
+  bool _hasEffectShown = false;
   bool _pixelSegment = false;
 
   static const mode_ptr _mode[MODE_COUNT];
@@ -412,6 +428,7 @@ public:
 
   uint32_t _lastPaletteChange = 0;
   uint32_t _lastShow = 0;
+  uint32_t _lastEffectShow = 0;
 
   uint8_t _segment_index = 0;
   uint8_t _segment_index_palette_last = 255;
@@ -421,6 +438,12 @@ public:
 
   int32_t realPixelIndex(uint16_t i);
   int32_t bufferIndex(int32_t i) const;
+  bool storeBrightness(uint8_t brightness);
+  void showFrame(bool effectFrame);
+  uint16_t speedDelay(segment_runtime::SpeedTiming kind, const segment &seg, uint8_t sample = 0) const;
+  uint16_t speedDelay(segment_runtime::SpeedTiming kind);
+  void scheduleStep(segment_runtime &runtime, uint32_t nowUp, uint16_t delay);
+  static uint8_t phaseRate(uint8_t mode, uint8_t speed);
 
 };
 

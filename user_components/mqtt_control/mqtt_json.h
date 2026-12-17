@@ -64,9 +64,10 @@ static inline bool json_num(const char **cursor, int max, int *out)
     int value = *(*cursor)++ - '0';
     while (isdigit((unsigned char)**cursor))
     {
-        value = value * 10 + *(*cursor)++ - '0';
-        if (zero || value > max)
+        const int digit = *(*cursor)++ - '0';
+        if (zero || value > max / 10 || (value == max / 10 && digit > max % 10))
             return false;
+        value = value * 10 + digit;
     }
     *out = value;
     return value <= max;

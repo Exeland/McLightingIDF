@@ -15,6 +15,10 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <esp_log.h>
+#include <esp_system.h>
+#include <errno.h>
+#include <sys/time.h>
+#include <unistd.h>
 #include <sys/param.h>
 #include <sys/socket.h>
 
@@ -32,6 +36,7 @@
 #include "../settings/mqtt_settings.h"
 #include "../ota_http_updater/ota_http_updater.h"
 #include "http_led_map.h"
+#include "direct_atag.h"
 
 #include "http_app.h"
 
@@ -70,7 +75,9 @@
     "Cache-Control", "no-store", NULL, NULL)                                                 \
   X(HTTP_RESPONSE_UNAVAILABLE, 0x09, NULL, "503 Service Unavailable", "text/plain",          \
     "Cache-Control", "no-store", NULL, NULL)                                                 \
-  X(HTTP_RESPONSE_MODES, 0x0a, http_get_modes, "200 OK", "application/json",                  \
+  X(HTTP_RESPONSE_MODES, 0x0a, http_get_modes, "200 OK", "application/json",                 \
+    "Cache-Control", "no-store", NULL, NULL)                                                 \
+  X(HTTP_RESPONSE_DISCOVERY, 0x0b, NULL, "200 OK", "application/json",                       \
     "Cache-Control", "no-store", NULL, NULL)
 
 #define HTTP_RENDER_ENUM(id, number, handler, status, mime, h1, v1, h2, v2) id = number,
@@ -114,6 +121,7 @@ extern void app_reboot(void);
 static uint32_t http_session_owner(void);
 static void http_session_clear(void);
 static void http_session_refresh(uint32_t ip);
+static bool http_session_touch(uint32_t ip);
 static esp_err_t http_get_client_ip(httpd_req_t *req, uint32_t *ip);
 static int http_hex_digit(char c);
 static bool http_decode_command(const char *uri, char *out, size_t capacity);
@@ -244,6 +252,7 @@ static uint32_t http_session_owner(void)
       (TickType_t)(xTaskGetTickCount() - login_last_activity) >= pdMS_TO_TICKS(HTTP_SESSION_MS))
   {
     login_ip_u32 = 0;
+    led_animator_http_realtime_cancel();
   }
   owner = login_ip_u32;
   taskEXIT_CRITICAL();
@@ -254,7 +263,17 @@ static void http_session_clear(void)
 {
   taskENTER_CRITICAL();
   login_ip_u32 = 0;
+  led_animator_http_realtime_cancel();
   taskEXIT_CRITICAL();
+}
+
+static void http_session_reset_timer(void)
+{
+  if (http_server_logout_timer != NULL && xTimerReset(http_server_logout_timer, 0) != pdPASS)
+  {
+    /* Expiration is also checked on every access. */
+    ESP_LOGW(TAG, "Could not reset logout timer");
+  }
 }
 
 static void http_session_refresh(uint32_t ip)
@@ -263,11 +282,21 @@ static void http_session_refresh(uint32_t ip)
   login_ip_u32 = ip;
   login_last_activity = xTaskGetTickCount();
   taskEXIT_CRITICAL();
-  if (http_server_logout_timer != NULL && xTimerReset(http_server_logout_timer, 0) != pdPASS)
-  {
-    /* Expiration is also checked on every access. */
-    ESP_LOGW(TAG, "Could not reset logout timer");
-  }
+  http_session_reset_timer();
+}
+
+static bool http_session_touch(uint32_t ip)
+{
+  taskENTER_CRITICAL();
+  TickType_t now = xTaskGetTickCount();
+  bool valid = ip != 0 && login_ip_u32 == ip &&
+               (TickType_t)(now - login_last_activity) < pdMS_TO_TICKS(HTTP_SESSION_MS);
+  if (valid)
+    login_last_activity = now;
+  taskEXIT_CRITICAL();
+  if (valid)
+    http_session_reset_timer();
+  return valid;
 }
 
 static esp_err_t http_get_client_ip(httpd_req_t *req, uint32_t *ip)
@@ -460,7 +489,6 @@ static bool http_ota_timed_out(TickType_t started, TickType_t last_progress)
          (TickType_t)(now - last_progress) >= pdMS_TO_TICKS(HTTP_OTA_IDLE_MS);
 }
 
-
 static esp_err_t http_server_fw_download(httpd_req_t *req)
 {
   size_t remaining = req->content_len;
@@ -579,11 +607,23 @@ static esp_err_t http_get_json(httpd_req_t *req, const t_http_page_url *pg)
     return httpd_resp_send_503(req);
   t_fun_get_json_data *get_json = (t_fun_get_json_data *)pg->data;
   char *str_json = get_json();
-  err = str_json != NULL ? httpd_resp_send_template(req, DEFF_HTTP_PAGE_TYPE_JSON,
-                                                    str_json, strlen(str_json), NULL)
-                         : httpd_resp_send_503(req);
+  if (str_json == NULL)
+    err = httpd_resp_send_503(req);
+  else
+  {
+    err = ESP_OK;
+    if (err == ESP_OK)
+      err = httpd_resp_send_template(req, pg->type, str_json, strlen(str_json), NULL);
+  }
   unlock_json_buffer();
   return err;
+}
+
+static esp_err_t http_get_discovery(httpd_req_t *req)
+{
+  static const t_http_page_url page =
+      DEFF_PAGE_URL("/discovery.json", HTTP_RESPONSE_DISCOVERY, get_discovery_json_data);
+  return http_get_json(req, &page);
 }
 
 static esp_err_t http_get_gzip_lang(httpd_req_t *req, const t_http_page_url *pg)
@@ -618,8 +658,8 @@ static esp_err_t http_get_command(httpd_req_t *req)
 static esp_err_t http_server_delete_handler(httpd_req_t *req)
 {
   uint32_t ip;
-  if (http_get_client_ip(req, &ip) == ESP_OK && http_session_owner() == ip)
-    http_session_refresh(ip);
+  if (http_get_client_ip(req, &ip) == ESP_OK)
+    (void)http_session_touch(ip);
   /* Preserve the legacy DELETE response; only the owner may refresh. */
   return httpd_resp_send_404(req);
 }
@@ -627,10 +667,7 @@ static esp_err_t http_server_delete_handler(httpd_req_t *req)
 bool http_led_map_authorized(httpd_req_t *req)
 {
   uint32_t ip;
-  if (http_get_client_ip(req, &ip) != ESP_OK || ip == 0 || http_session_owner() != ip)
-    return false;
-  http_session_refresh(ip);
-  return true;
+  return http_get_client_ip(req, &ip) == ESP_OK && http_session_touch(ip);
 }
 
 static esp_err_t http_post_reject(httpd_req_t *req, bool unavailable)
@@ -674,37 +711,255 @@ static esp_err_t http_server_post_handler(httpd_req_t *req)
   }
   if (strcmp(command, "ota") == 0)
   {
-    http_session_refresh(ip);
-    return http_server_fw_download(req);
+    return http_session_touch(ip) ? http_server_fw_download(req) : http_post_reject(req, true);
   }
   return http_post_reject(req, false);
+}
+
+/* Lifecycle is serialized by the HTTP service state. The worker owns the
+ * bound socket after task creation and signals completion after closing it. */
+static TaskHandle_t udp_worker;
+static bool udp_stopping;
+
+static void http_udp_worker(void *arg)
+{
+  const int fd = (int)(intptr_t)arg;
+  char packet[LED_UDP_MAX + 1];
+  while (true)
+  {
+    taskENTER_CRITICAL();
+    const bool stop = udp_stopping;
+    taskEXIT_CRITICAL();
+    if (stop)
+      break;
+
+    struct sockaddr_in peer = {0};
+    socklen_t peer_size = sizeof(peer);
+    int size = recvfrom(fd, packet, sizeof(packet), 0,
+                        (struct sockaddr *)&peer, &peer_size);
+    if (size < 0)
+    {
+      if (errno != EAGAIN && errno != EWOULDBLOCK)
+        vTaskDelay(1);
+      continue;
+    }
+    http_control_command_t command;
+    taskENTER_CRITICAL();
+    const bool stopping = udp_stopping;
+    taskEXIT_CRITICAL();
+    if (stopping)
+      break;
+    direct_atag_t direct;
+    if (size > 0 && packet[0] == 'M')
+    {
+      if (direct_atag_parse((const uint8_t *)packet, size, &direct))
+      {
+        led_animator_udp_receive(peer.sin_addr.s_addr, direct.token, 0,
+                                 direct.sequence, NULL, &direct.snapshot);
+        continue;
+      }
+    }
+    else if (udp_control_parse(packet, size, &command))
+    {
+      led_animator_udp_receive(peer.sin_addr.s_addr, command.token,
+                               command.session, command.sequence, &command.mod, NULL);
+      continue;
+    }
+    led_animator_udp_receive(0, NULL, 0, 0, NULL, NULL);
+  }
+  close(fd);
+  taskENTER_CRITICAL();
+  udp_worker = NULL;
+  taskEXIT_CRITICAL();
+  vTaskDelete(NULL);
+}
+
+static bool http_udp_start(void)
+{
+  const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0)
+    return false;
+  const struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(LED_UDP_PORT),
+                                     .sin_addr.s_addr = htonl(INADDR_ANY)};
+  const struct timeval timeout = {.tv_usec = 20000};
+  const int broadcast = 1;
+  udp_stopping = false;
+  if (setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast)) == 0 &&
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+      bind(fd, (const struct sockaddr *)&address, sizeof(address)) == 0 &&
+      xTaskCreate(http_udp_worker, "mod_udp", 3072, (void *)(intptr_t)fd, 3, &udp_worker) == pdPASS)
+    return true;
+  close(fd);
+  return false;
+}
+
+static void http_udp_stop(void)
+{
+  taskENTER_CRITICAL();
+  udp_stopping = true;
+  taskEXIT_CRITICAL();
+  led_animator_udp_cancel();
+  for (;;)
+  {
+    taskENTER_CRITICAL();
+    const bool stopped = udp_worker == NULL;
+    taskEXIT_CRITICAL();
+    if (stopped)
+      return;
+    vTaskDelay(1);
+  }
 }
 
 static esp_err_t http_control_post(httpd_req_t *req)
 {
   if (!http_led_map_authorized(req))
+  {
+    led_animator_realtime_rejected();
     return http_post_reject(req, false);
+  }
   char data[MQTT_CONTROL_MAX];
   if (!req->content_len || req->content_len > sizeof(data))
-    return http_post_reject(req, false);
+  {
+    led_animator_realtime_rejected();
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_send(req, NULL, 0);
+  }
   size_t used = 0;
   const TickType_t started = xTaskGetTickCount();
-  while (used < req->content_len) {
+  while (used < req->content_len)
+  {
     size_t remaining = req->content_len - used;
     int n = httpd_req_recv(req, data + used, remaining);
     if (n <= 0 || (size_t)n > remaining ||
         (TickType_t)(xTaskGetTickCount() - started) >= pdMS_TO_TICKS(5000))
+    {
+      led_animator_realtime_rejected();
       return ESP_FAIL;
+    }
     used += (size_t)n;
   }
-  led_control_t control;
-  if (!mqtt_control_parse(data, used, &control) || control.fields != LED_CONTROL_POWER) {
+  http_control_command_t command;
+  if (!http_control_parse(data, used, &command))
+  {
+    led_animator_realtime_rejected();
     httpd_resp_set_status(req, "400 Bad Request");
     return httpd_resp_send(req, NULL, 0);
   }
-  if (!led_animator_apply_control(&control, NULL, 0))
+  uint32_t ip = 0;
+  http_get_client_ip(req, &ip);
+  bool accepted;
+  if (command.realtime < 0)
+    accepted = led_animator_apply_control(&command.control, NULL, 0);
+  else if (!command.realtime)
+    accepted = led_animator_udp_end(ip, command.session) ||
+               led_animator_realtime_end(command.session);
+  else if (command.session)
+    accepted = led_animator_http_submit(ip, command.session, command.sequence, &command.control, &command.mod);
+  else
+  {
+    char token[33];
+    uint32_t session = 0;
+    if (!command.udp_transport)
+      session = led_animator_realtime_begin();
+    else
+    {
+      const bool external_token = command.direct && command.stream;
+      if (!external_token)
+      {
+        static const char hex[] = "0123456789abcdef";
+        uint8_t random[16];
+        esp_fill_random(random, sizeof(random));
+        for (size_t i = 0; i < sizeof(random); ++i)
+        {
+          token[2 * i] = hex[random[i] >> 4];
+          token[2 * i + 1] = hex[random[i] & 15];
+        }
+        token[32] = 0;
+      }
+      taskENTER_CRITICAL();
+      if (udp_worker && !udp_stopping && server_state == HTTP_RUNNING)
+        session = command.direct ?
+            led_animator_direct_begin(ip, command.stream, external_token ? command.token : token, command.mask) :
+            led_animator_udp_begin(ip, token);
+      taskEXIT_CRITICAL();
+    }
+    if (session)
+    {
+      char response[160];
+      int length = snprintf(response, sizeof(response), "{\"session\":%lu}", (unsigned long)session);
+      if (command.direct && command.stream)
+        length = snprintf(response, sizeof(response),
+                          "{\"session\":%lu,\"transport\":\"direct\",\"version\":%u,\"port\":%u,\"stream\":%u,\"mask\":%u}",
+                          (unsigned long)session, DIRECT_ATAG_VERSION, LED_UDP_PORT, (unsigned)command.stream, command.mask);
+      else if (command.direct)
+        length = snprintf(response, sizeof(response),
+                          "{\"session\":%lu,\"transport\":\"direct\",\"version\":%u,\"port\":%u,\"stream\":%lu,\"mask\":%u,\"token\":\"%s\"}",
+                          (unsigned long)session, DIRECT_ATAG_VERSION, LED_UDP_PORT, (unsigned long)session, command.mask, token);
+      else if (command.udp_transport)
+        length = snprintf(response, sizeof(response),
+                          "{\"session\":%lu,\"transport\":\"udp\",\"version\":%u,\"port\":%u,\"token\":\"%s\"}",
+                          (unsigned long)session, LED_UDP_VERSION, LED_UDP_PORT, token);
+      httpd_resp_set_type(req, "application/json");
+      httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+      return httpd_resp_send(req, response, length);
+    }
+    accepted = false;
+  }
+  if (accepted)
+    return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+  led_animator_realtime_rejected();
+  if (command.realtime < 0)
     return httpd_resp_send_503(req);
-  return httpd_resp_send_message(req, http_pragma_ok, sizeof(http_pragma_ok) - 1);
+  httpd_resp_set_status(req, "409 Conflict");
+  return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t http_control_get(httpd_req_t *req)
+{
+  if (!http_led_map_authorized(req))
+    return httpd_resp_send_404(req);
+  led_realtime_stats_t stats;
+  led_animator_realtime_stats(&stats);
+  led_udp_stats_t udp;
+  led_animator_udp_stats(&udp);
+  char response[1024];
+  int length = snprintf(response, sizeof(response),
+      "{\"accepted\":%lu,\"rejected\":%lu,\"applied\":%lu,\"superseded\":%lu,"
+      "\"timeouts\":%lu,\"last_apply_ticks\":%lu,\"max_apply_ticks\":%lu,"
+      "\"tick_hz\":%lu,\"frames_ok\":%lu,\"modulation_version\":1,"
+      "\"udp\":{\"version\":%u,\"port\":%u,\"active\":%s,\"received\":%lu,"
+      "\"valid\":%lu,\"applied\":%lu,\"duplicate\":%lu,\"stale\":%lu,"
+      "\"format_errors\":%lu,\"auth_errors\":%lu,\"timeouts\":%lu,\"sequence\":%lu,\"last_end\":",
+      (unsigned long)stats.accepted, (unsigned long)stats.rejected,
+      (unsigned long)stats.applied, (unsigned long)stats.superseded,
+      (unsigned long)stats.timeouts, (unsigned long)stats.last_apply_ticks,
+      (unsigned long)stats.max_apply_ticks, (unsigned long)configTICK_RATE_HZ,
+      (unsigned long)stats.frames_ok, LED_UDP_VERSION, LED_UDP_PORT, udp.active ? "true" : "false",
+      (unsigned long)udp.received, (unsigned long)udp.valid, (unsigned long)udp.applied,
+      (unsigned long)udp.duplicate, (unsigned long)udp.stale, (unsigned long)udp.format,
+      (unsigned long)udp.auth, (unsigned long)udp.timeouts, (unsigned long)udp.sequence);
+  if (length < 0 || (size_t)length >= sizeof(response))
+    return httpd_resp_send_503(req);
+  const led_udp_session_end_t *end = &udp.last_end;
+  size_t used = length;
+  if (!end->end_reason)
+    length = snprintf(response + used, sizeof(response) - used, "null}}");
+  else
+    length = snprintf(response + used, sizeof(response) - used,
+        "{\"end_reason\":\"%s\",\"session_id\":%lu,\"last_sequence\":%lu,"
+        "\"duration_ms\":%lu,\"last_packet_age_ms\":%lu,\"max_packet_gap_ms\":%lu,"
+        "\"rx_valid\":%lu,\"rx_invalid\":%lu,\"rx_sequence_errors\":%lu,"
+        "\"rx_token_errors\":%lu,\"rx_ip_errors\":%lu}}}",
+        end->end_reason, (unsigned long)end->session_id, (unsigned long)end->last_sequence,
+        (unsigned long)end->duration_ms, (unsigned long)end->last_packet_age_ms,
+        (unsigned long)end->max_packet_gap_ms, (unsigned long)end->rx_valid,
+        (unsigned long)end->rx_invalid, (unsigned long)end->rx_sequence_errors,
+        (unsigned long)end->rx_token_errors, (unsigned long)end->rx_ip_errors);
+  if (length < 0 || (size_t)length >= sizeof(response) - used)
+    return httpd_resp_send_503(req);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, response, used + length);
 }
 
 /* Bound the request before reading form data or allocating profile storage. */
@@ -1008,13 +1263,10 @@ static esp_err_t http_server_get_handler(httpd_req_t *req)
   }
   if (!local_host)
     return httpd_resp_send_template(req, HTTP_RESPONSE_REDIRECT, NULL, 0, http_redirect_url);
-  bool authorized = http_session_owner() == ip;
-  if (authorized)
-    http_session_refresh(ip);
   /* Captive portal probes have no resource descriptor. */
   if (pg == NULL)
     return httpd_resp_send_404(req);
-  if (!authorized && !http_page_is_public(pg))
+  if (!http_page_is_public(pg) && !http_session_touch(ip))
   {
     if (strstr(req->uri, ".html") != NULL)
       return httpd_resp_send_template(req, HTTP_RESPONSE_REDIRECT, NULL, 0, http_redirect_url);
@@ -1037,6 +1289,7 @@ static esp_err_t http_app_finish_stop(void)
   esp_err_t err = httpd_stop(httpd_handle);
   if (err == ESP_OK)
   {
+    http_udp_stop();
     http_session_clear();
     http_redirect_url = NULL;
     httpd_handle = NULL;
@@ -1175,23 +1428,37 @@ static esp_err_t http_app_register_uri_routes(void)
     }
   }
   memset(&route, 0, sizeof(route));
-  for (i = 0; i < ARRAY_SIZE(web_settings_routes); ++i) {
+  for (i = 0; i < ARRAY_SIZE(web_settings_routes); ++i)
+  {
     route.uri = web_settings_routes[i].uri;
     route.method = HTTP_POST;
     route.handler = http_settings_post;
     route.user_ctx = (void *)&web_settings_routes[i];
-    if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+    if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+      return err;
   }
   route.user_ctx = NULL;
   route.uri = CONFIG_WEBAPP_LOCATION "control.json";
   route.method = HTTP_POST;
   route.handler = http_control_post;
-  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    return err;
+  route.method = HTTP_GET;
+  route.handler = http_control_get;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    return err;
   route.uri = CONFIG_WEBAPP_LOCATION "sett_mqtt.json";
+  route.method = HTTP_POST;
   route.handler = http_mqtt_post;
-  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK) return err;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    return err;
   route.method = HTTP_GET;
   route.handler = http_mqtt_get;
+  if ((err = httpd_register_uri_handler(httpd_handle, &route)) != ESP_OK)
+    return err;
+
+  route.uri = "/discovery.json";
+  route.handler = http_get_discovery;
   return httpd_register_uri_handler(httpd_handle, &route);
 }
 
@@ -1231,7 +1498,7 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
   }
   config.lru_purge_enable = lru_purge_enable;
   config.max_uri_handlers = ARRAY_SIZE(http_def_page_urls) + ARRAY_SIZE(http_captive_probe_urls) +
-                            5 + HTTP_LED_MAP_ROUTE_COUNT + ARRAY_SIZE(web_settings_routes);
+                            7 + HTTP_LED_MAP_ROUTE_COUNT + ARRAY_SIZE(web_settings_routes);
   err = httpd_start(&httpd_handle, &config);
   if (err != ESP_OK)
     goto failed;
@@ -1249,6 +1516,8 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
     }
     goto failed;
   }
+  if (!http_udp_start())
+    ESP_LOGW(TAG, "UDP receiver unavailable");
   taskENTER_CRITICAL();
   server_state = HTTP_RUNNING;
   taskEXIT_CRITICAL();

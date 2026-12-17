@@ -103,6 +103,11 @@ void WS2812FX::Segment_runtime::reset() {
   effectState = 0;
   scheduled = false;
   allocationFailed = false;
+  repaintStatic = false;
+  speedTiming = SpeedTiming::Fixed;
+  timingSample = 0;
+  intervalMs = phaseOffset = 0;
+  intervalAnchor = remainingStep = 0;
 }
 
 void WS2812FX::init(uint16_t countPixels, CRGB* leds, bool skipFirst) {
@@ -134,15 +139,31 @@ void WS2812FX::init(uint16_t countPixels, CRGB* leds, bool skipFirst) {
   _loadedGradient = 255;
   _lastPaletteChange = millis();
   _hasShown = false;
+  _hasEffectShown = false;
   _triggered = false;
+  _showRequested = false;
   currentMilliamps = 0;
+}
+
+namespace {
+constexpr uint32_t full_step = 1U << 24;
+}
+
+void WS2812FX::scheduleStep(segment_runtime &runtime, uint32_t nowUp, uint16_t delay) {
+  runtime.scheduled = true;
+  runtime.intervalMs = MAX(delay, MIN_SHOW_DELAY);
+  runtime.next_time = nowUp + runtime.intervalMs;
+  runtime.intervalAnchor = nowUp;
+  runtime.remainingStep = full_step;
 }
 
 bool WS2812FX::service() {
   if (!_length) return true;
   const uint32_t nowUp = millis();
   now = nowUp + timebase;
-  if (_hasShown && nowUp - _lastShow < MIN_SHOW_DELAY) return true;
+  const bool outputReady = !_hasShown || nowUp - _lastShow >= MIN_SHOW_DELAY;
+  if ((_hasEffectShown && nowUp - _lastEffectShow < MIN_SHOW_DELAY) ||
+      (_triggered && !outputReady)) return true;
 
   const auto due = [&](uint8_t i) {
     auto &segment = _segments[i];
@@ -158,10 +179,10 @@ bool WS2812FX::service() {
     for (uint8_t j = 0; j < MAX_NUM_SEGMENTS; ++j) {
       if (!due(j)) continue;
       auto &runtime = _segment_runtimes[j];
-      runtime.scheduled = true;
       const auto &pending = _segments[j];
       const bool spatial = isSpatialMode(pending.mode);
-      runtime.next_time = nowUp + (spatial ? spatial_fx::interval(pending.speed, FRAMETIME, MIN_SHOW_DELAY) : FRAMETIME);
+      runtime.speedTiming = spatial ? segment_runtime::SpeedTiming::Spatial : segment_runtime::SpeedTiming::Fixed;
+      scheduleStep(runtime, nowUp, spatial ? speedDelay(runtime.speedTiming, pending) : FRAMETIME);
     }
     _spatial.endFrame();
     _triggered = false;
@@ -170,14 +191,22 @@ bool WS2812FX::service() {
 
   const uint8_t previousSegment = _segment_index;
   const bool previousMapping = _pixelSegment;
-  bool doShow = _triggered;
+  bool effectFrame = _triggered;
+  bool spareOutput = true;
   for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
-    if (!due(i)) continue;
+    if (!due(i)) {
+      const auto &segment = _segments[i];
+      if (segment.isActive() && segment.stop <= _length &&
+          timeReached(nowUp + MIN_SHOW_DELAY - 1, _segment_runtimes[i].next_time))
+        spareOutput = false;
+      continue;
+    }
     _segment_index = i;
 
     frame_timing_begin();
-    doShow = true;
+    effectFrame = true;
     uint16_t delay = FRAMETIME;
+    SEGENV.speedTiming = segment_runtime::SpeedTiming::Fixed;
     if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) {
       _pixelSegment = true;
       _virtualSegmentLength = SEGMENT.virtualLength();
@@ -186,16 +215,36 @@ bool WS2812FX::service() {
       SEGENV.allocationFailed = false;
       FRAME_TIMING_STAMP(effect_start);
       delay = (this->*_mode[mode])();
+      SEGENV.repaintStatic = false;
       frame_timing_effect(effect_start);
       if (!SEGENV.allocationFailed && mode != FX_MODE_HALLOWEEN_EYES) ++SEGENV.call;
     }
-    SEGENV.scheduled = true;
-    SEGENV.next_time = nowUp + MAX(delay, MIN_SHOW_DELAY);
+    scheduleStep(SEGENV, nowUp, delay);
+  }
+  // An extra transfer must leave the minimum show window clear for a due step.
+  bool repaint = false;
+  if (outputReady && (effectFrame || spareOutput)) {
+    for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
+      const auto &segment = _segments[i];
+      auto &runtime = _segment_runtimes[i];
+      if (!runtime.repaintStatic || segment.mode != FX_MODE_STATIC ||
+          !segment.isActive() || segment.stop > _length || segment.getOption(SEG_OPTION_FREEZE))
+        continue;
+      setPixelSegment(i);
+      fill(SEGCOLOR(0));
+      runtime.repaintStatic = false;
+      repaint = true;
+    }
   }
   _spatial.endFrame();
   setPixelSegment(previousMapping ? previousSegment : MAX_NUM_SEGMENTS);
   _triggered = false;
-  if (doShow) show();
+  if (outputReady && (effectFrame || repaint || (spareOutput && _showRequested))) {
+    showFrame(effectFrame);
+  } else if (effectFrame) {
+    _showRequested = true;
+    frame_timing_cancel();
+  }
   return true;
 }
 
@@ -300,7 +349,7 @@ uint16_t WS2812FX::mode_spatial(spatial_fx::Effect kind) {
     if (_spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset, color, &frame))
       SEGENV.step = uint8_t(SEGENV.step + 1U);
   }
-  return spatial_fx::interval(SEGMENT.speed, FRAMETIME, MIN_SHOW_DELAY);
+  return speedDelay(segment_runtime::SpeedTiming::Spatial);
 }
 
 uint16_t WS2812FX::mode_spatial_vertical() { return mode_spatial(spatial_fx::Effect::Vertical); }
@@ -341,7 +390,7 @@ uint16_t WS2812FX::mode_spatial_line(bool vertical) {
           }, &frame))
       SEGENV.step = extent > 1U ? uint8_t(pos + 1U >= extent ? 0U : pos + 1U) : pos;
   }
-  return spatial_fx::interval(SEGMENT.speed, FRAMETIME, MIN_SHOW_DELAY);
+  return speedDelay(segment_runtime::SpeedTiming::Spatial);
 }
 
 uint16_t WS2812FX::mode_spatial_line_vertical() { return mode_spatial_line(true); }
@@ -405,10 +454,15 @@ extern void hal_setBrightness(uint8_t scale);
 extern void hal_show(void);
 
 void WS2812FX::show(void) {
+  showFrame(true);
+}
+
+void WS2812FX::showFrame(bool effectFrame) {
   if (!_leds || !_lengthRaw) {
     frame_timing_cancel();
     return;
   }
+  _showRequested = false;
   frame_timing_begin();
   if (_callback) _callback();
 
@@ -439,6 +493,10 @@ void WS2812FX::show(void) {
   hal_show();
   _lastShow = millis();
   _hasShown = true;
+  if (effectFrame) {
+    _lastEffectShow = _lastShow;
+    _hasEffectShown = true;
+  }
 }
 
 void WS2812FX::setRandomSeed(uint16_t seed) {
@@ -489,7 +547,8 @@ bool WS2812FX::setEffectConfig(uint8_t m, uint8_t s, uint8_t in, uint8_t p) {
     auto& seg = _segments[index];
     if (hasSelected ? !(seg.isActive() && seg.isSelected()) : index != main) continue;
     changed |= seg.mode != m || seg.speed != s || seg.intensity != in || seg.palette != p;
-    seg.speed = s;
+    if (seg.mode == m) setDynamicSpeed(index, s);
+    else seg.speed = s;
     seg.intensity = in;
     seg.palette = p;
     setMode(index, m);
@@ -528,18 +587,87 @@ void WS2812FX::setSpeed(uint32_t s) {
 void WS2812FX::setSpeed(uint8_t slot, uint32_t s) {
   if (slot >= MAX_NUM_SEGMENTS || s > UINT8_MAX) return;
   if (_segments[slot].speed == s) return;
-  _segments[slot].speed = static_cast<uint8_t>(s);
+  setDynamicSpeed(slot, static_cast<uint8_t>(s));
   trigger();
 }
 
-void WS2812FX::setBrightness(uint8_t b) {
+bool WS2812FX::storeBrightness(uint8_t b) {
   b = gammaCorrectBri ? gamma8(b) : b;
-  if (_brightness == b) return;
+  if (_brightness == b) return false;
   _brightness = b;
-  if (b == 0) {
+  return true;
+}
+
+void WS2812FX::setBrightness(uint8_t b) {
+  if (!storeBrightness(b)) return;
+  if (_brightness == 0) {
     for (auto& seg : _segments) seg.setOption(SEG_OPTION_FREEZE, false);
   }
   trigger();
+}
+
+void WS2812FX::setDynamicBrightness(uint8_t b) {
+  if (storeBrightness(b)) _showRequested = true;
+}
+
+void WS2812FX::setDynamicColor(uint8_t slot, uint32_t primary) {
+  if (slot >= MAX_NUM_SEGMENTS) return;
+  auto &segment = _segments[slot];
+  primary &= WHITE;
+  if (segment.colors[0] == primary) return;
+  segment.colors[0] = primary;
+  if (segment.mode == FX_MODE_STATIC) _segment_runtimes[slot].repaintStatic = true;
+}
+
+uint8_t WS2812FX::phaseRate(uint8_t mode, uint8_t speed) {
+  if (mode == FX_MODE_RAINBOW) return (speed >> 2) + 2;
+  if (mode == FX_MODE_BREATH) return (speed >> 3) + 10;
+  return 0;
+}
+
+uint16_t WS2812FX::speedDelay(segment_runtime::SpeedTiming kind, const segment &seg, uint8_t sample) const {
+  const uint16_t inverse = 255 - seg.speed;
+  using Timing = segment_runtime::SpeedTiming;
+  switch (kind) {
+    case Timing::Spatial: return spatial_fx::interval(seg.speed, FRAMETIME, MIN_SHOW_DELAY);
+    case Timing::Sparkle: return 20 + inverse;
+    case Timing::StrobePause: return 50 + 20 * inverse;
+    case Timing::Android: return 3 + 8U * inverse / seg.virtualLength();
+    case Timing::Chase: return 10 + 30U * inverse / seg.virtualLength();
+    case Timing::ChaseRandom: return 1 + 10U * inverse / seg.virtualLength();
+    case Timing::LightningPause: return 100 * ((sample * inverse) >> 8);
+    default: return FRAMETIME;
+  }
+}
+
+uint16_t WS2812FX::speedDelay(segment_runtime::SpeedTiming kind) {
+  SEGENV.speedTiming = kind;
+  return speedDelay(kind, SEGMENT, SEGENV.timingSample);
+}
+
+void WS2812FX::setDynamicSpeed(uint8_t slot, uint8_t speed) {
+  if (slot >= MAX_NUM_SEGMENTS) return;
+  auto &segment = _segments[slot];
+  if (segment.speed == speed) return;
+  auto &runtime = _segment_runtimes[slot];
+  const uint32_t nowUp = millis();
+  // Keep the 16-bit phase identical on both sides of the rate change.
+  const uint32_t rateChange = uint32_t(phaseRate(segment.mode, segment.speed)) - phaseRate(segment.mode, speed);
+  if (runtime.call) runtime.phaseOffset += (nowUp + timebase) * rateChange;
+  segment.speed = speed;
+  if (!segment.isActive() || !runtime.scheduled ||
+      runtime.speedTiming == segment_runtime::SpeedTiming::Fixed ||
+      timeReached(nowUp, runtime.next_time))
+    return;
+
+  const uint16_t delay = MAX(speedDelay(runtime.speedTiming, segment, runtime.timingSample), MIN_SHOW_DELAY);
+  if (delay == runtime.intervalMs) return;
+  const uint32_t elapsed = uint64_t(nowUp - runtime.intervalAnchor) * full_step / runtime.intervalMs;
+  runtime.remainingStep = elapsed < runtime.remainingStep ? runtime.remainingStep - elapsed : 0;
+  runtime.intervalAnchor = nowUp;
+  runtime.intervalMs = delay;
+  const uint32_t wait = (uint64_t(runtime.remainingStep) * delay + full_step - 1) / full_step;
+  runtime.next_time = nowUp + wait;
 }
 
 uint8_t WS2812FX::getMode(void) {

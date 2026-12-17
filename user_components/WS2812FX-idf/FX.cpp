@@ -268,7 +268,7 @@ uint16_t WS2812FX::mode_dynamic(void) {
  */
 uint16_t WS2812FX::mode_breath(void) {
   uint16_t var = 0;
-  uint16_t counter = (now * ((SEGMENT.speed >> 3) +10));
+  uint16_t counter = now * phaseRate(FX_MODE_BREATH, SEGMENT.speed) + SEGENV.phaseOffset;
   counter = (counter >> 2) + (counter >> 4); //0-16384 + 0-2048
   if (counter < 16384) {
     if (counter > 8192) counter = 8192 - (counter - 8192);
@@ -350,7 +350,7 @@ uint16_t WS2812FX::mode_dual_scan(void) {
  * Cycles all LEDs at once through a rainbow.
  */
 uint16_t WS2812FX::mode_rainbow(void) {
-  uint16_t counter = (now * ((SEGMENT.speed >> 2) +2)) & 0xFFFF;
+  uint16_t counter = now * phaseRate(FX_MODE_RAINBOW, SEGMENT.speed) + SEGENV.phaseOffset;
   counter = counter >> 8;
 
   if (SEGMENT.intensity < 128){
@@ -590,7 +590,7 @@ uint16_t WS2812FX::mode_flash_sparkle(void) {
     setPixelColor(SEGENV.aux0, SEGCOLOR(1));
     return 20;
   } 
-  return 20 + (uint16_t)(255-SEGMENT.speed);
+  return speedDelay(segment_runtime::SpeedTiming::Sparkle);
 }
 
 
@@ -609,7 +609,7 @@ uint16_t WS2812FX::mode_hyper_sparkle(void) {
     }
     return 20;
   }
-  return 20 + (uint16_t)(255-SEGMENT.speed);
+  return speedDelay(segment_runtime::SpeedTiming::Sparkle);
 }
 
 
@@ -622,7 +622,7 @@ uint16_t WS2812FX::mode_multi_strobe(void) {
   }
   //blink(SEGCOLOR(0), SEGCOLOR(1), true, true);
 
-  uint16_t delay = 50 + 20*(uint16_t)(255-SEGMENT.speed);
+  uint16_t delay;
   uint16_t count = 2 * ((SEGMENT.speed / 10) + 1);
   if(SEGENV.step < count) {
     if((SEGENV.step & 1) == 0) {
@@ -633,6 +633,8 @@ uint16_t WS2812FX::mode_multi_strobe(void) {
     } else {
       delay = 50;
     }
+  } else {
+    delay = speedDelay(segment_runtime::SpeedTiming::StrobePause);
   }
   SEGENV.step = (SEGENV.step + 1) % (count + 1);
   return delay;
@@ -685,7 +687,7 @@ uint16_t WS2812FX::mode_android(void) {
   }
   SEGENV.step = a;
 
-  return 3 + ((8 * (uint32_t)(255 - SEGMENT.speed)) / SEGLEN);
+  return speedDelay(segment_runtime::SpeedTiming::Android);
 }
 
 /*
@@ -892,7 +894,7 @@ uint16_t WS2812FX::mode_chase_flash(void) {
     setPixelColor(i, color_from_palette(i, true, PALETTE_SOLID_WRAP, 0));
   }
 
-  uint16_t delay = 10 + ((30 * (uint16_t)(255 - SEGMENT.speed)) / SEGLEN);
+  uint16_t delay;
   if(flash_step < (FLASH_COUNT * 2)) {
     if(flash_step % 2 == 0) {
       uint16_t n = SEGENV.step;
@@ -905,6 +907,7 @@ uint16_t WS2812FX::mode_chase_flash(void) {
     }
   } else {
     SEGENV.step = (SEGENV.step + 1) % SEGLEN;
+    delay = speedDelay(segment_runtime::SpeedTiming::Chase);
   }
   return delay;
 }
@@ -920,7 +923,7 @@ uint16_t WS2812FX::mode_chase_flash_random(void) {
     setPixelColor(i, color_wheel(SEGENV.aux0));
   }
 
-  uint16_t delay = 1 + ((10 * (uint16_t)(255 - SEGMENT.speed)) / SEGLEN);
+  uint16_t delay;
   if(flash_step < (FLASH_COUNT * 2)) {
     uint16_t n = SEGENV.step;
     uint16_t m = (SEGENV.step + 1) % SEGLEN;
@@ -939,6 +942,7 @@ uint16_t WS2812FX::mode_chase_flash_random(void) {
     if(SEGENV.step == 0) {
       SEGENV.aux0 = get_random_wheel_index(SEGENV.aux0);
     }
+    delay = speedDelay(segment_runtime::SpeedTiming::ChaseRandom);
   }
   return delay;
 }
@@ -1634,7 +1638,8 @@ uint16_t WS2812FX::mode_lightning(void)
   if (SEGENV.step <= SEGENV.aux0) return (50 + random8(100));  // shorter delay between strokes
 
   SEGENV.step = 0;
-  return (random8(255 - SEGMENT.speed) * 100);                            // delay between strikes
+  SEGENV.timingSample = random8();
+  return speedDelay(segment_runtime::SpeedTiming::LightningPause);
 }
 
 

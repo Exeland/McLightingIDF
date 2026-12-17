@@ -16,6 +16,18 @@
 /* Both profiles use this /set parser. Brightness is an integer percentage.
  * Aliases for the same setting must agree when combined. */
 bool mqtt_control_parse(const char *data, size_t length, led_control_t *control);
+typedef struct {
+    led_control_t control;
+    int realtime; /* -1 for the legacy control dialect. */
+    int session, sequence;
+    modulation_command_t mod;
+    bool udp_transport, direct;
+    int stream;
+    unsigned mask;
+    char token[33];
+} http_control_command_t;
+bool http_control_parse(const char *data, size_t length, http_control_command_t *out);
+bool udp_control_parse(const char *data, size_t length, http_control_command_t *out);
 size_t mqtt_control_format(const led_control_t *control, char *out, size_t capacity);
 
 #define ROCKET_PROGRAM_COUNT 10

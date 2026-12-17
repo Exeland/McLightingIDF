@@ -16,10 +16,15 @@ struct WS2812FX {
     void setSpatialSource(SpatialRenderer<CRGB>::Acquire source) { spatial.setSource(source); }
     uint16_t ablMilliampsMax = 2000;
     uint8_t milliampsPerLed = 55;
+    unsigned manual_brightness_writes = 0;
+    unsigned dynamic_brightness_writes = 0;
     void setMode(int, int) {}
     void setColor(int, int) {}
     void setSpeed(int, int) {}
-    void setBrightness(int) {}
+    void setBrightness(int) { ++manual_brightness_writes; }
+    void setDynamicColor(int, int) {}
+    void setDynamicSpeed(int, int) {}
+    void setDynamicBrightness(int) { ++dynamic_brightness_writes; }
     void init(uint16_t, CRGB *, bool) {}
     void show();
     bool service();

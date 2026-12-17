@@ -29,6 +29,7 @@ extern "C"
 
   char *get_state_json_data(void);
   char *get_info_json_data(void);
+  char *get_discovery_json_data(void);
 
   /* Idempotent initialization; false if mutex creation fails. */
   bool json_maker_init(void);

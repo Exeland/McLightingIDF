@@ -19,11 +19,13 @@
 #include "firmware_git.h"
 #include "../../main/led_animator.h"
 #include "../settings/settings.h"
+#include "../mqtt_control/mqtt_service.h"
 
 #define JSON_MAKER_BUFF_LEN 640U
 /* Current Settings enum labels are none/mqtt/mdb, ru/en and RGB permutations. */
 #define JSON_ENUM_TEXT_MAX 16U
 #define HTTP_API_VERSION 1
+#define DISCOVERY_API_VERSION 1
 
 /* One shared buffer; caller owns it from lock through HTTP send. */
 static char json_print_buff[JSON_MAKER_BUFF_LEN];
@@ -239,6 +241,27 @@ char *get_info_json_data(void)
     json_append_string(&wr, FIRMWARE_GIT_REVISION, sizeof(FIRMWARE_GIT_REVISION));
     json_append(&wr, ",\"sdk_version\":");
     json_append_string(&wr, app->idf_ver, sizeof(app->idf_ver));
+    json_append(&wr, "}");
+    return json_finish(&wr);
+}
+
+char *get_discovery_json_data(void)
+{
+    t_settings sett;
+    char id[24];
+    if (!json_owned() || !settings_snapshot(&sett) || !mqtt_service_device_id(id))
+        return NULL;
+
+    const esp_app_desc_t *app = esp_ota_get_app_description();
+    json_writer_t wr = {0};
+    json_append(&wr, "{\"type\":\"McLighting\",\"name\":");
+    json_append_string(&wr, sett.ap.ssid, sizeof(sett.ap.ssid));
+    json_append(&wr, ",\"id\":");
+    json_append_string(&wr, id, sizeof(id));
+    json_append(&wr, ",\"firmware\":\"McLightingIDF\",\"version\":");
+    json_append_string(&wr, app->version, sizeof(app->version));
+    json_append(&wr, ",\"api_version\":");
+    json_append_int(&wr, DISCOVERY_API_VERSION);
     json_append(&wr, "}");
     return json_finish(&wr);
 }
