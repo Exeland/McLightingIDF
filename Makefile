@@ -12,6 +12,14 @@ EXTRA_COMPONENT_DIRS := user_components
 
 include $(IDF_PATH)/make/project.mk
 
+.PHONY: release-sdk-plan
+release-sdk-plan: all
+	@printf '%s\n' 'RELEASE_FLASH $(ESPTOOL_WRITE_FLASH_OPTIONS)' \
+	  'RELEASE_IMAGES $(ESPTOOL_ALL_FLASH_ARGS)' \
+	  'RELEASE_REQUIRED $(BOOTLOADER_BIN) $(PARTITION_TABLE_BIN) $(APP_BIN)' \
+	  'RELEASE_VERSION $(PROJECT_VER)' 'RELEASE_SIZE $(CONFIG_SPI_FLASH_SIZE)' \
+	  'RELEASE_PHY $(if $(CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION),yes,no)'
+
 # Keep the SDK image name for flash targets and export a dated OTA image.
 FIRMWARE_DATE := $(shell date +%Y-%m-%d)
 FIRMWARE_RELEASE_BIN := $(BUILD_DIR_BASE)/$(PROJECT_NAME)-$(PROJECT_VER)-$(FIRMWARE_DATE).bin
