@@ -12,6 +12,17 @@ EXTRA_COMPONENT_DIRS := user_components
 
 include $(IDF_PATH)/make/project.mk
 
+# Keep the SDK image name for flash targets and export a dated OTA image.
+FIRMWARE_DATE := $(shell date +%Y-%m-%d)
+FIRMWARE_RELEASE_BIN := $(BUILD_DIR_BASE)/$(PROJECT_NAME)-$(PROJECT_VER)-$(FIRMWARE_DATE).bin
+
+.PHONY: firmware-release-bin
+all_binaries app: firmware-release-bin
+firmware-release-bin: $(APP_BIN) check-firmware-version
+	@cp -f "$(APP_BIN)" "$(FIRMWARE_RELEASE_BIN).tmp" && \
+	  mv -f "$(FIRMWARE_RELEASE_BIN).tmp" "$(FIRMWARE_RELEASE_BIN)"
+	@printf 'Firmware: %s\n' "$(FIRMWARE_RELEASE_BIN)"
+
 # The SDK calls make_prepare before building application components.
 make_prepare: check-httpd-sdk-patch check-firmware-version
 
