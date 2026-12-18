@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const {LedMap, MapDraft} = require('../../web_interface/js/ledmap_model');
 const {CameraGrid, FreshCamera, cameraResultMap, scanCamera} = require('../../web_interface/js/ledmap_scan');
 
@@ -9,6 +11,39 @@ const pixels = (...spots) => {
     for (const [x,y,value] of spots) data.fill(value, (y * 8 + x) * 4, (y * 8 + x) * 4 + 3);
     return data;
 };
+
+async function checkZoomPreview() {
+    const scripts = ['ledmap_registration.js', 'ledmap_scan.js', 'ledmap_camera.js'].map(file =>
+        fs.readFileSync(require.resolve('../../web_interface/js/' + file), 'utf8'));
+    let responses = 0, decoded = 0, drawn = 0;
+    const context = vm.createContext({
+        LedMap, URL, AbortController, Blob, performance, Response, clearTimeout,
+        setTimeout:(callback, ms) => setTimeout(callback, ms === 100 ? 0 : ms),
+        fetch:async () => new Response(Uint8Array.of(255,216,255), {
+            headers:{'Content-Type':'image/jpeg', 'X-Camera-Stream-Id':++responses === 1 ? 'before' : 'after'}
+        }),
+        createImageBitmap:async () => {
+            decoded++;
+            return {width:8, height:8, close() {}};
+        }
+    });
+    const {CameraSource, cameraZoomState} = vm.runInContext(scripts.join('\n') + '\n({CameraSource, cameraZoomState})', context);
+    assert.equal(cameraZoomState({supported:false}), null);
+    assert.equal(cameraZoomState({supported:true, available:true, min:0.6, max:8, current:2}).min, 0.6);
+    const canvas = {getContext:() => ({drawImage:() => drawn++, getImageData() {}})};
+    await new Promise((resolve, reject) => {
+        const camera = new CameraSource(canvas, (key, frame) => {
+            camera.stop(false);
+            if (key !== 'camera_ready') { reject(new Error(key)); return; }
+            assert.equal(frame.stream, 'after');
+            resolve();
+        });
+        camera.connect('https://appassets.androidplatform.net/camera/snapshot/token', 'after');
+    });
+    assert.equal(responses, 2);
+    assert.equal(decoded, 1);
+    assert.equal(drawn, 1);
+}
 
 async function main() {
     const grid = new CameraGrid(8, 8, 8);
@@ -158,7 +193,8 @@ async function main() {
         }
     }
     for (const mode of ['ok','diagnostic','lost-start','cancel-select','cancel-frame','expired']) await run(mode);
-    console.log('PASS camera contract, detection, partial map, retry, cancellation and STOP');
+    await checkZoomPreview();
+    console.log('PASS camera contract, detection, partial map, retry, cancellation, STOP and zoom stream');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -7,6 +7,8 @@ const LedMap = (() => {
     const size = count => 8 + 2 * count + Math.ceil(count / 8);
     const empty = (count, width = Math.min(count, 16), height = Math.ceil(count / width)) =>
         ({width, height, points:Array(count).fill(null)});
+    const validPoint = (point, width, height) => Array.isArray(point) && point.length === 2 &&
+        integer(point[0], 0, width - 1) && integer(point[1], 0, height - 1);
     function encode({width, height, points}) {
         const count = points.length;
         if (!integer(count, 1, max) || !dimensions(width, height)) throw new Error('map_invalid');
@@ -14,8 +16,7 @@ const LedMap = (() => {
         [1, count, width, height].forEach((value, i) => header.setUint16(i * 2, value, true));
         points.forEach((point, i) => {
             if (!point) return;
-            const [x,y] = point;
-            if (!integer(x, 0, width - 1) || !integer(y, 0, height - 1)) throw new Error('map_invalid');
+            if (!validPoint(point, width, height)) throw new Error('map_invalid');
             data.set(point, 8 + 2 * i); data[8 + 2 * count + (i >> 3)] |= 1 << (i & 7);
         });
         return data;
@@ -35,6 +36,29 @@ const LedMap = (() => {
             map.points[i] = [x,y];
         }
         return map;
+    }
+    function toJson({width, height, points}) {
+        return {version:1, count:points.length, width, height, points};
+    }
+
+    function fromJson(text) {
+        let value;
+        try { value = JSON.parse(text); }
+        catch (_) { throw new Error('map_file_json'); }
+        if (!value || value.version !== 1 || !Array.isArray(value.points))
+            throw new Error('map_file_schema');
+        // JSON.parse keeps the last value of repeated keys. The supported format
+        // has keys only at the root and places physical indices in the array.
+        const fields = new Set(['version','count','width','height','points']);
+        for (const [, key] of text.matchAll(/("(?:\\[\s\S]|[^"\\])*")\s*:/g))
+            if (!fields.delete(JSON.parse(key))) throw new Error('map_file_schema');
+        if (fields.size) throw new Error('map_file_schema');
+        const {width, height, count, points} = value;
+        if (!dimensions(width, height)) throw new Error('map_file_dimensions');
+        if (!integer(count, 1, max) || points.length !== count) throw new Error('map_file_count');
+        const badIndex = points.findIndex(point => point !== null && !validPoint(point, width, height));
+        if (badIndex >= 0) throw Object.assign(new Error('map_file_point'), {index:badIndex});
+        return {width, height, points};
     }
     function generate(count, width, height, shape, order) {
         if (!integer(count,1,max) || !dimensions(width,height)) throw new Error('map_invalid');
@@ -77,7 +101,7 @@ const LedMap = (() => {
     }
 
     const same = (a,b) => !!a && !!b && a.length === b.length && a.every((value,i) => value === b[i]);
-    return {max, integer, dimensions, size, empty, encode, decode, generate, crop, same};
+    return {max, integer, dimensions, size, empty, encode, decode, toJson, fromJson, generate, crop, same};
 })();
 
 /* Working draft: points, numbering cursor and undo/redo history. DOM-free so

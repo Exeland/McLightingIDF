@@ -47,6 +47,9 @@
     X(STR, mqtt.client_id, "s28")                         \
     X(INT, mqtt.profile, "s29")                           \
     X(INT, mqtt.port, "s30")                              \
+    X(BOOL, direct_enabled, "s32") \
+    X(BOOL, direct_filtered, "s33") \
+    X(STR, direct_ip, "s34") \
     X(BOOL, mqtt.enabled, "s31")                          \
     X(INT, vers, "s1")
 
@@ -258,11 +261,12 @@ esp_err_t app_storage_read_settings(t_settings *out, bool *fresh)
             const settings_field_t *field = &settings_fields[i];
             bool found = false;
             err = read_field(handle, field, &candidate, &found);
-            const bool mqtt_key = field->offset >= offsetof(t_settings, mqtt);
+            const bool direct_key = field->offset >= offsetof(t_settings, direct_enabled);
+            const bool mqtt_key = !direct_key && field->offset >= offsetof(t_settings, mqtt);
             if (err == ESP_OK && found && mqtt_key)
                 mqtt_found = true;
             if (err == ESP_ERR_NVS_NOT_FOUND && !found &&
-                (strcmp(field->key, "s23") == 0 || mqtt_key))
+                (strcmp(field->key, "s23") == 0 || mqtt_key || direct_key))
                 err = ESP_OK;
             if (err != ESP_OK)
             {

@@ -49,15 +49,22 @@ function upload() {
     xhr.onload = () => {
         const response = xhr.responseText.trim();
         if (xhr.status === 200 && response === 'File uploaded successfully - reboot in 5s!') {
+            reportWebStatus('OK', xhr.status);
             setOtaState('committed'); Mess(lang('ota_rebooting')); waitForDevice();
         } else if (xhr.status === 200 && response === 'File uploaded successfully - manual reboot required!') {
+            reportWebStatus('OK', xhr.status);
             setOtaState('committed'); Mess(lang('ota_manual_reboot')); _('ota_login').hidden = false;
         } else {
+            reportWebStatus(xhr.status >= 500 ? 'DEVICE_ERROR' :
+                xhr.status >= 400 ? 'HTTP_ERROR' : 'COMMAND_FAILED', xhr.status);
             // Even an HTTP error may be after a partial boot metadata update.
             setOtaState('unknown'); Mess(lang('ota_failed') + ' (HTTP ' + xhr.status + '). ' + lang('ota_check_before_retry'));
         }
     };
-    xhr.onerror = xhr.ontimeout = xhr.onabort = () => { setOtaState('unknown'); Mess(lang('ota_unknown')); };
-    try { xhr.send(file); } catch (_) { setOtaState('unknown'); Mess(lang('ota_unknown')); }
+    xhr.onerror = xhr.ontimeout = xhr.onabort = () => {
+        reportWebStatus('TRANSPORT');
+        setOtaState('unknown'); Mess(lang('ota_unknown'));
+    };
+    try { xhr.send(file); } catch (_) { xhr.onerror(); }
 }
 function load() { file_change(); }

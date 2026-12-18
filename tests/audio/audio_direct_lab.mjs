@@ -1,4 +1,4 @@
-import { encodeAtagV2 } from './audio_direct_atag.mjs';
+import { encodeAtagV3 } from './audio_direct_atag.mjs';
 import { DirectCadence, directSnapshot } from './audio_direct_stream.mjs';
 
 // Browser-only comparison. The socket and the HTTP link are modeled locally.
@@ -10,7 +10,7 @@ export class DirectLab {
     this.base = base;
     this.network = network;
     this.mask = mask;
-    this.token = new Uint8Array(16);
+    this.streamId = new Uint8Array(16);
     this.udp = { sent: 0, accepted: 0, bytes: 0, sequence: 0, sample: base, pending: [] };
     this.http = { sent: 0, accepted: 0, bytes: 0, sample: base, ready: 0 };
   }
@@ -32,7 +32,7 @@ export class DirectLab {
     receiveHttp();
     this.cadence.tick(now, snapshot => {
       const sequence = ++udp.sent;
-      const packet = encodeAtagV2(this.token, sequence, snapshot, this.mask);
+      const packet = encodeAtagV3(this.streamId, sequence, snapshot, this.mask);
       udp.bytes += packet.length;
       const receiveAt = now + network.delayMs +
         (every(network.reorderEvery, sequence) ? 2 * this.cadence.interval : 0);

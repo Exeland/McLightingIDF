@@ -41,7 +41,7 @@ EMBEDDED_ASSETS = (
 # Keep a single firmware route for LED Map. Order files by their dependencies.
 LEDMAP_SOURCES = (
     'ledmap_modeljs', 'ledmap_canvasjs', 'ledmap_httpjs',
-    'ledmap_scanjs', 'ledmap_camerajs', 'ledmapjs',
+    'ledmap_registrationjs', 'ledmap_scanjs', 'ledmap_camerajs', 'ledmapjs',
 )
 JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[ \t\r\n]+', re.DOTALL)
 
@@ -222,6 +222,8 @@ def convert(root, minify=False, all_assets=False, check=False):
         '#define WEB_SIZE(name) WEB_LENGTH_##name',
         '',
     ]
+    if b'mclighting-native-status-ready' in gzip.decompress(payloads['sitejs']):
+        index.append('#define WEB_NATIVE_STATUS_VERSION "1"')
     for name in names:
         payload = payloads[name]
         # Preserve the alignment of the former independent Flash arrays.

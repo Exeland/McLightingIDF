@@ -111,6 +111,19 @@
       "label": "setting_name_sys_led_order",
       "description": "setting_desc_sys_led_order",
       "optionLabelPrefix": "setting_name_sys_led_order_"
+    },
+    {
+      "html":"inpt", "id":"direct_enabled", "type":"chbx", "val":false,
+      "label":"direct_enable"
+    },
+    {
+      "html":"inpt", "id":"direct_filtered", "type":"chbx", "val":false,
+      "label":"direct_filter", "description":"direct_filter_desc"
+    },
+    {
+      "html":"inpt", "id":"direct_ip", "type":"txt", "val":"", "maxBytes":15, "required":false,
+      "label":"direct_ip", "visibleIf":{"direct_filtered":true},
+      "requiredIf":{"direct_filtered":true}
     }
   ],
   "menu": [
@@ -124,6 +137,7 @@
         {"id":"mqtt","section":"mqtt","open":false},
         {"id":"leds","section":"sys","label":"map_leds","fields":["led_cnt","led_order"],"open":false},
         {"id":"map_editor","view":"led_map","label":"map_title","description":"map_description"},
+        {"id":"direct_udp","section":"sys","label":"direct_udp","fields":["direct_enabled","direct_filtered","direct_ip"],"open":false},
         {"id":"sys","section":"sys","fields":["lang"],"open":false}
       ]
     }

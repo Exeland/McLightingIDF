@@ -33,9 +33,7 @@ typedef struct
     int named;
     int program;
     int work_speed;
-    bool http, direct;
-    int stream, mask;
-    char token[33];
+    bool http;
     int realtime, session, sequence;
     modulation_command_t mod;
 } scan_context_t;
@@ -102,38 +100,6 @@ static bool scan_keepalive(const char **cursor, scan_context_t *ctx)
     return mod_true(cursor);
 }
 
-static bool scan_transport(const char **cursor, scan_context_t *ctx)
-{
-    char value[7];
-    if (!json_name(cursor, value, sizeof(value))) return false;
-    ctx->direct = strcmp(value, "direct") == 0;
-    return ctx->direct || strcmp(value, "udp") == 0;
-}
-
-static bool scan_stream(const char **cursor, scan_context_t *ctx)
-{
-    return json_num(cursor, INT_MAX, &ctx->stream) && ctx->stream > 0;
-}
-
-static bool scan_mask(const char **cursor, scan_context_t *ctx)
-{
-    return json_num(cursor, DIRECT_ALL, &ctx->mask) && ctx->mask > 0;
-}
-
-static bool scan_udp_version(const char **cursor, scan_context_t *ctx)
-{
-    int version;
-    (void)ctx;
-    return json_num(cursor, LED_UDP_VERSION, &version) && version == LED_UDP_VERSION;
-}
-
-static bool scan_token(const char **cursor, scan_context_t *ctx)
-{
-    return json_name(cursor, ctx->token, sizeof(ctx->token)) &&
-        strlen(ctx->token) == 32 &&
-        strspn(ctx->token, "0123456789abcdef") == 32;
-}
-
 static bool scan_effect_id(const char **cursor, scan_context_t *ctx)
 {
     return json_num(cursor, MODE_COUNT - 1, &ctx->control->mode);
@@ -182,8 +148,7 @@ static bool merge_alias(int alias, unsigned field, unsigned *fields, int *value)
  * if-chain, the row scanner parses the value. */
 enum {
     HTTP_REALTIME = 1u << 5, HTTP_SESSION = 1u << 6, HTTP_SEQUENCE = 1u << 7,
-    HTTP_MOD = 1u << 8, HTTP_KEEPALIVE = 1u << 9, HTTP_TRANSPORT = 1u << 10,
-    UDP_VERSION = 1u << 11, UDP_TOKEN = 1u << 12, UDP_STREAM = 1u << 13, HTTP_MASK = 1u << 14
+    HTTP_MOD = 1u << 8, HTTP_KEEPALIVE = 1u << 9
 };
 static const struct
 {
@@ -204,16 +169,11 @@ static const struct
     {"sequence", HTTP_SEQUENCE, scan_sequence},
     {"mod", HTTP_MOD, scan_mod},
     {"keepalive", HTTP_KEEPALIVE, scan_keepalive},
-    {"transport", HTTP_TRANSPORT, scan_transport},
-    {"version", UDP_VERSION, scan_udp_version},
-    {"token", UDP_TOKEN, scan_token},
-    {"stream", UDP_STREAM, scan_stream},
-    {"mask", HTTP_MASK, scan_mask},
 };
 
-static bool parse_control(const char *data, size_t length, bool http, bool udp, http_control_command_t *out)
+static bool parse_control(const char *data, size_t length, bool http, http_control_command_t *out)
 {
-    if (!data || !out || !length || length > (udp ? LED_UDP_MAX : MQTT_CONTROL_MAX) || memchr(data, 0, length))
+    if (!data || !out || !length || length > MQTT_CONTROL_MAX || memchr(data, 0, length))
         return false;
     char input[length + 1];
     memcpy(input, data, length);
@@ -248,42 +208,26 @@ static bool parse_control(const char *data, size_t length, bool http, bool udp, 
         !merge_alias(ctx.program, LED_CONTROL_MODE, &control.fields, &control.mode) ||
         !merge_alias(ctx.work_speed, LED_CONTROL_SPEED, &control.fields, &control.speed))
         return false;
-    const bool udp_transport = (control.fields & HTTP_TRANSPORT) != 0;
-    if (udp) {
-        const unsigned required = HTTP_SESSION | HTTP_SEQUENCE | UDP_VERSION | UDP_TOKEN;
-        if (control.fields != (required | HTTP_KEEPALIVE) &&
-            (control.fields != (required | HTTP_MOD) || ctx.mod.op != MOD_UPSERT ||
-             ctx.mod.spec.type != MOD_PULSE))
-            return false;
-        control.fields = 0;
-    } else if (http) {
+    if (http) {
         const unsigned fields = control.fields;
-        const unsigned open = HTTP_REALTIME | HTTP_TRANSPORT;
-        const unsigned opening = ctx.direct ? fields & ~HTTP_MASK : fields;
-        if (udp_transport && (ctx.realtime != 1 ||
-            (opening != open && (!ctx.direct || opening != (open | UDP_STREAM | UDP_TOKEN)))))
-            return false;
         const unsigned update = HTTP_REALTIME | HTTP_SESSION | HTTP_SEQUENCE;
         const unsigned payload = LED_REALTIME_FIELDS | HTTP_MOD;
         if (ctx.realtime < 0 ? fields != LED_CONTROL_POWER :
             ctx.realtime == 0 ? fields != (HTTP_REALTIME | HTTP_SESSION) :
-            !udp_transport && fields != HTTP_REALTIME && fields != (update | HTTP_KEEPALIVE) &&
+            fields != HTTP_REALTIME && fields != (update | HTTP_KEEPALIVE) &&
             ((fields & update) != update || !(fields & payload) || (fields & ~(update | payload))))
             return false;
         control.fields &= LED_CONTROL_POWER | LED_REALTIME_FIELDS;
     }
     *out = (http_control_command_t){.control = control, .realtime = ctx.realtime,
-        .session = ctx.session, .sequence = ctx.sequence, .mod = ctx.mod,
-        .udp_transport = udp_transport, .direct = ctx.direct, .stream = ctx.stream,
-        .mask = ctx.direct ? (ctx.mask ? ctx.mask : DIRECT_ALL) : 0};
-    memcpy(out->token, ctx.token, sizeof(out->token));
+        .session = ctx.session, .sequence = ctx.sequence, .mod = ctx.mod};
     return true;
 }
 
 bool mqtt_control_parse(const char *data, size_t length, led_control_t *out)
 {
     http_control_command_t command;
-    if (!out || !parse_control(data, length, false, false, &command))
+    if (!out || !parse_control(data, length, false, &command))
         return false;
     *out = command.control;
     return true;
@@ -291,12 +235,7 @@ bool mqtt_control_parse(const char *data, size_t length, led_control_t *out)
 
 bool http_control_parse(const char *data, size_t length, http_control_command_t *out)
 {
-    return parse_control(data, length, true, false, out);
-}
-
-bool udp_control_parse(const char *data, size_t length, http_control_command_t *out)
-{
-    return parse_control(data, length, true, true, out);
+    return parse_control(data, length, true, out);
 }
 
 size_t mqtt_control_format(const led_control_t *c, char *out, size_t cap)

@@ -1,12 +1,13 @@
 #pragma once
 
 #include <stddef.h>
+#include <string.h>
 #include "../../main/led_animator.h"
 
-enum { DIRECT_ATAG_VERSION = 2, DIRECT_ATAG_HEADER = 24 };
+enum { DIRECT_ATAG_VERSION = 3, DIRECT_ATAG_HEADER = 24 };
 typedef struct {
     uint32_t sequence;
-    char token[33];
+    uint8_t id[16];
     led_control_t snapshot;
 } direct_atag_t;
 
@@ -16,7 +17,8 @@ static inline bool direct_atag_parse(const uint8_t *data, size_t size, direct_at
     if (size < DIRECT_ATAG_HEADER || size > LED_UDP_MAX ||
         data[0] != 'M' || data[1] != 'L' || data[2] != DIRECT_ATAG_VERSION || data[3] != 0)
         return false;
-    direct_atag_t packet = {0};
+    direct_atag_t packet;
+    memset(&packet, 0, sizeof(packet));
     for (unsigned i = 0; i < 4; ++i)
         packet.sequence |= (uint32_t)data[4 + i] << (8 * i);
     if (!packet.sequence)
@@ -59,11 +61,7 @@ static inline bool direct_atag_parse(const uint8_t *data, size_t size, direct_at
     if (size != DIRECT_ATAG_HEADER && !packet.snapshot.fields)
         return false;
 
-    static const char hex[] = "0123456789abcdef";
-    for (unsigned i = 0; i < 16; ++i) {
-        packet.token[2 * i] = hex[data[8 + i] >> 4];
-        packet.token[2 * i + 1] = hex[data[8 + i] & 15];
-    }
+    memcpy(packet.id, data + 8, sizeof(packet.id));
     *out = packet;
     return true;
 }

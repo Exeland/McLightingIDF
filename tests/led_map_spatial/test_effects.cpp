@@ -743,6 +743,310 @@ static void check_dynamic_phase()
     }
 }
 
+static void audio_2d_replay(const char *path)
+{
+    struct Sample { unsigned tick, speed, brightness, r, g, b; };
+    Sample input[1024];
+    FILE *file = fopen(path, "r"); assert(file);
+    char line[256]; assert(fgets(line, sizeof(line), file));
+    unsigned count=0;
+    while (fgets(line,sizeof(line),file)) {
+        assert(count<1024); auto &s=input[count++];
+        assert(sscanf(line,"%u,%u,%u,%u,%u,%u",&s.tick,&s.speed,&s.brightness,&s.r,&s.g,&s.b)==6);
+    }
+    fclose(file); assert(count>1);
+    const unsigned start=input[0].tick;
+    for (unsigned i=0;i<count;++i) input[i].tick-=start;
+    puts("mode,tick,event,sample,speed,brightness,rgb,call,phase,hal_b,r,g,b,hash,rgb_match,rgb_delta,base_energy");
+    for (unsigned mode=113;mode<=128;++mode) {
+        WS2812FX effect;
+        active_count=8; width=4; height=2; unavailable=false; origin=SpatialSource::User;
+        tick=frames=show_delay=0;
+        for (unsigned i=0;i<active_count;++i) { coords[i]={uint8_t(i%4),uint8_t(i/4)}; pixels[i]=CRGB::Black; }
+        const unsigned extent=mode==119?width:mode==120?height:256;
+        CRGB reference[256][8];
+        {
+            WS2812FX base;
+            base.init(active_count,pixels,false); base.setSpatialSource(acquire); base.setMode(0,mode);
+            base.setSpeed(255); base.setColor(0,0xffffff); base.setBrightness(255); base.ablMilliampsMax=0;
+            for (unsigned phase=0;phase<extent;++phase) {
+                tick=phase*30; assert(spatial_service(base));
+                memcpy(reference[phase],pixels,sizeof(reference[phase]));
+            }
+        }
+        tick=frames=0;
+        for (unsigned i=0;i<active_count;++i) pixels[i]=CRGB::Black;
+        effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+        effect.setRandomSeed(31337); effect.ablMilliampsMax=0;
+        unsigned index=0; uint32_t rgb=0;
+        const auto emit=[&](const char *event) {
+            const auto &rt=effect.getSegmentRuntime();
+            unsigned r=0,g=0,b=0; uint32_t hash=2166136261U;
+            for (unsigned i=0;i<active_count;++i) {
+                r+=(pixels[i].r*brightness+127U)/255U; g+=(pixels[i].g*brightness+127U)/255U; b+=(pixels[i].b*brightness+127U)/255U;
+                for (uint8_t channel : {pixels[i].r,pixels[i].g,pixels[i].b}) hash=(hash^channel)*16777619U;
+            }
+#ifdef AUDIO_2D_OLD
+            const unsigned phase=(rt.step+extent-1)%extent;
+#else
+            const unsigned phase=rt.spatialDisplayed;
+#endif
+            bool match=true; unsigned delta=0, energy=0;
+            const bool primary=mode==119 || mode==120 || mode==128;
+            const CRGB target(effect.gamma32(rgb));
+            for (unsigned i=0;i<active_count;++i) {
+                const CRGB &base=reference[phase][i];
+                const unsigned m=MAX(base.r,MAX(base.g,base.b));
+                energy+=m;
+                const auto expected=[&](uint8_t channel, uint8_t external) {
+                    if (primary) return mode==128 ? (external*MIN(m+1U,256U))>>8 : (m*external+127U)/255U;
+                    return (channel+(m*external+127U)/255U+1U)/2U;
+                };
+                match &= pixels[i].r==expected(base.r,target.r) && pixels[i].g==expected(base.g,target.g) && pixels[i].b==expected(base.b,target.b);
+                delta+=abs(int(pixels[i].r)-base.r)+abs(int(pixels[i].g)-base.g)+abs(int(pixels[i].b)-base.b);
+            }
+            printf("%u,%u,%s,%u,%u,%u,%06x,%u,%u,%u,%u,%u,%u,%08x,%u,%u,%u\n",mode,tick,event,index,input[index].speed,input[index].brightness,rgb,unsigned(rt.call),phase,brightness,r,g,b,hash,unsigned(match && energy),delta,energy);
+        };
+        for (tick=0;tick<=input[count-1].tick+40;tick+=10) {
+            if (tick==0 || (index+1<count && tick>=input[index+1].tick)) {
+                if (tick) ++index;
+                const auto &s=input[index]; rgb=(s.r<<16)|(s.g<<8)|s.b;
+                effect.setDynamicSpeed(0,s.speed); effect.setDynamicBrightness(s.brightness); effect.setDynamicColor(0,rgb);
+#ifndef AUDIO_2D_OLD
+                effect.setSpatialExternal(0,true,true);
+#endif
+                emit("command");
+            }
+            const unsigned before=frames, call=effect.getSegmentRuntime().call;
+            assert(spatial_service(effect));
+            if (frames!=before) emit(effect.getSegmentRuntime().call!=call?"step":"show");
+        }
+    }
+}
+#ifndef AUDIO_2D_OLD
+static void check_audio_2d_external()
+{
+    for (unsigned mode=113;mode<=128;++mode) {
+        for (unsigned mask=1;mask<=7;++mask) {
+            WS2812FX effect;
+            tick=frames=show_delay=0; active_count=8; width=4; height=2; unavailable=false; origin=SpatialSource::User;
+            for (unsigned i=0;i<active_count;++i) { coords[i]={uint8_t(i%4),uint8_t(i/4)}; pixels[i]=CRGB::Black; }
+            effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+            effect.setSpeed(0); effect.setColor(0,0xff0000); effect.setBrightness(255); effect.ablMilliampsMax=0;
+            assert(spatial_service(effect));
+            auto &rt=effect.getSegmentRuntime();
+            const unsigned initial=rt.spatialDisplayed, rng=rt.rng;
+            effect.setSpatialExternal(0,mask&1,mask&4);
+            assert(rt.externalSpeed==bool(mask&1) && rt.externalRgb==bool(mask&4));
+            if (mask&2) effect.setDynamicBrightness(128);
+            if (mask&4) effect.setDynamicColor(0,0x00ff00);
+            tick=20; assert(spatial_service(effect));
+            if (!(mask&1)) { assert(rt.spatialDisplayed==initial); assert(rt.call==1); }
+            assert(rt.rng==rng);
+            effect.setSpatialExternal(0,false,false);
+            assert(!rt.externalRgb && !rt.externalSpeed);
+            tick=40; assert(spatial_service(effect)); assert(rt.rng==rng);
+        }
+        WS2812FX effect;
+        tick=frames=show_delay=0; active_count=8; width=4; height=2;
+        effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+        effect.setSpeed(0); effect.setColor(0,0xff0000); effect.setBrightness(255); effect.ablMilliampsMax=0;
+        assert(spatial_service(effect));
+        CRGB original[8], red[8], green[8]; memcpy(original,pixels,sizeof(original));
+        auto &rt=effect.getSegmentRuntime();
+        const uint32_t call=rt.call, step=rt.step, next=rt.next_time, anchor=rt.intervalAnchor, rng=rt.rng;
+        effect.setSpatialExternal(0,false,true);
+        tick=20; assert(spatial_service(effect)); memcpy(red,pixels,sizeof(red));
+        effect.setDynamicColor(0,0x00ff00);
+        tick=40; assert(spatial_service(effect)); memcpy(green,pixels,sizeof(green));
+        effect.setDynamicColor(0,0xff0000);
+        tick=60; assert(spatial_service(effect)); assert(!memcmp(red,pixels,sizeof(red)));
+        uint32_t diff=0, maximum=0;
+        for (unsigned i=0;i<active_count;++i) {
+            diff+=abs(int(red[i].r)-green[i].r)+abs(int(red[i].g)-green[i].g)+abs(int(red[i].b)-green[i].b);
+            maximum+=MAX(original[i].r,MAX(original[i].g,original[i].b));
+        }
+        if (maximum) assert(diff*100 >= maximum*2*(mode==119||mode==120||mode==128?95:45));
+        effect.setSpatialExternal(0,false,false);
+        tick=80; assert(spatial_service(effect)); assert(!memcmp(original,pixels,sizeof(original)));
+        assert(rt.call==call && rt.step==step && rt.next_time==next && rt.intervalAnchor==anchor && rt.rng==rng);
+    }
+    // Compare integral phase at every scheduled render across timer wrap.
+    for (unsigned mode=113;mode<=128;++mode) {
+        for (unsigned rate : {10U,25U,50U}) {
+            for (unsigned twiceFrequency : {1U,2U,4U,8U}) {
+                WS2812FX effect;
+                const uint32_t start=0xffffff00U;
+                tick=start; frames=show_delay=0; active_count=8; width=4; height=2; unavailable=false;
+                effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+                effect.setSpeed(64); effect.setBrightness(255); effect.ablMilliampsMax=0;
+                effect.setSpatialExternal(0,true,false);
+                const unsigned extent=mode==119?width:mode==120?height:256;
+                const double vmax=extent==256?128:MIN(2U*extent,24U), vmin=extent==256?4:vmax/8;
+                unsigned speed=64; double integral=0;
+                unsigned lastFrame=0;
+                for (unsigned elapsed=0;elapsed<=4000;elapsed+=10) {
+                    tick=start+elapsed;
+                    if (elapsed) integral+=0.01*(vmin+(vmax-vmin)*speed/255.0);
+                    if (elapsed && elapsed%(1000/rate)==0) {
+                        speed=(elapsed*twiceFrequency/1000)%2?192:64;
+                        effect.setDynamicSpeed(0,speed);
+                    }
+                    const unsigned before=frames, call=effect.getSegmentRuntime().call;
+                    assert(spatial_service(effect));
+                    const auto &rt=effect.getSegmentRuntime();
+                    if (rt.call!=call) {
+                        double actual=rt.spatialPhase/65536.0;
+                        double expected=fmod(integral,extent);
+                        const double error=fabs(actual-expected);
+                        assert(MIN(error,extent-error)<=1.0);
+                    }
+                    if (frames!=before) {
+                        if (before) assert(elapsed-lastFrame>=MIN_SHOW_DELAY);
+                        lastFrame=elapsed;
+                    }
+                }
+                effect.setSpatialExternal(0,false,false);
+                assert(!effect.getSegmentRuntime().externalSpeed);
+            }
+        }
+        // Map outage freezes the accumulator until the next successful snapshot.
+        {
+            WS2812FX effect;
+            tick=frames=show_delay=0; active_count=8; width=4; height=2; unavailable=false;
+            effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+            effect.setSpeed(255); effect.setSpatialExternal(0,true,false);
+            assert(spatial_service(effect)); tick=30; assert(spatial_service(effect));
+            unavailable=true; tick=60; assert(!spatial_service(effect));
+            const uint32_t paused=effect.getSegmentRuntime().spatialPhase;
+            tick=500; assert(!spatial_service(effect));
+            assert(effect.getSegmentRuntime().spatialPhase==paused);
+            unavailable=false; tick=530; assert(spatial_service(effect));
+            assert(effect.getSegmentRuntime().spatialPhase==paused);
+            width=height=1; for (unsigned i=0;i<active_count;++i) coords[i]={0,0};
+            tick=560; assert(spatial_service(effect));
+            if (mode==119 || mode==120) assert(effect.getSegmentRuntime().spatialDisplayed==0);
+            width=4; height=2; for (unsigned i=0;i<active_count;++i) coords[i]={uint8_t(i%4),uint8_t(i/4)};
+        }
+        // Low-speed RGB-only impulses at different offsets, including near a normal step.
+        for (unsigned offset : {30U,100U,710U,740U}) {
+            for (unsigned duration : {50U,100U,200U,500U}) {
+                WS2812FX effect;
+                tick=frames=show_delay=0; active_count=8; width=4; height=2; unavailable=false;
+                effect.init(active_count,pixels,false); effect.setSpatialSource(acquire); effect.setMode(0,mode);
+                effect.setSpeed(0); effect.setColor(0,0xff0000); effect.setBrightness(255); effect.ablMilliampsMax=0;
+                effect.setSpatialExternal(0,false,true);
+                unsigned onset=UINT32_MAX, returnTime=UINT32_MAX;
+                for (tick=0;tick<=offset+duration+60;tick+=10) {
+                    if (tick==offset) effect.setDynamicColor(0,0x00ff00);
+                    if (tick==offset+duration) effect.setDynamicColor(0,0xff0000);
+                    const unsigned before=frames;
+                    assert(spatial_service(effect));
+                    if (frames!=before && !effect.getSegmentRuntime().spatialDirty) {
+                        if (tick>=offset && tick<offset+duration && onset==UINT32_MAX) onset=tick;
+                        if (tick>=offset+duration && returnTime==UINT32_MAX) returnTime=tick;
+                    }
+                }
+                assert(onset>=offset && onset-offset<=40);
+                assert(returnTime>=offset+duration && returnTime-offset-duration<=40);
+            }
+        }
+    }
+    fprintf(stderr,"PASS all 16 phase integrators across wrap, 0.5�4 Hz at 10/25/50 Hz and RGB pulse latency <=40 ms\n");
+
+    fprintf(stderr,"PASS all 16 spatial effects, seven masks, RGB repaint, palette restoration\n");
+}
+#endif
+
+static void audio_2d_trace()
+{
+    const uint8_t modes[] = {FX_MODE_STATIC, FX_MODE_RAINBOW, FX_MODE_BREATH, 113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128};
+    const uint8_t levels[] = {0,64,128,192,255};
+    const uint32_t colors[] = {0xff0000,0x00ff00,0x0000ff,0xffffff};
+    puts("scenario,mode,map,arg,rate,tick,event,speed,requested_b,requested_rgb,call,phase,next,hal_b,r,g,b,hash");
+    const auto run = [&](const char *scenario, uint8_t mode, unsigned extent, unsigned arg, unsigned rate, unsigned duration) {
+        WS2812FX effect;
+        tick = frames = show_delay = 0;
+        active_count = 8;
+        width = extent; height = extent == 4 ? 2 : extent;
+        origin = SpatialSource::User;
+        unavailable = false;
+        for (unsigned i = 0; i < active_count; ++i) {
+            coords[i] = {uint8_t(i % 4 * (width - 1) / 3), uint8_t(i / 4 * (height - 1))};
+            pixels[i] = CRGB::Black;
+        }
+        effect.init(active_count, pixels, false);
+        effect.setSpatialSource(acquire);
+        effect.setMode(0, mode);
+        effect.setRandomSeed(31337);
+        effect.ablMilliampsMax = 0;
+        unsigned speed = 128, requested_b = 255;
+        uint32_t rgb = colors[0];
+        if (!strcmp(scenario,"speed")) speed = arg;
+        if (!strcmp(scenario,"brightness")) requested_b = arg;
+        if (!strcmp(scenario,"rgb")) rgb = colors[arg];
+        if (!strcmp(scenario,"pulse")) { speed = 0; requested_b = 0; }
+        if (!strcmp(scenario,"rgb_pulse")) speed = 0;
+        effect.setSpeed(speed);
+        effect.setBrightness(requested_b);
+        effect.setColor(0, rgb);
+        const auto emit = [&](const char *event) {
+            const auto &rt = effect.getSegmentRuntime();
+            unsigned r=0,g=0,b=0;
+            uint32_t hash=2166136261U;
+            for (unsigned i=0;i<active_count;++i) {
+                r += (pixels[i].r * brightness + 127U)/255U;
+                g += (pixels[i].g * brightness + 127U)/255U;
+                b += (pixels[i].b * brightness + 127U)/255U;
+                for (uint8_t channel : {pixels[i].r,pixels[i].g,pixels[i].b}) hash=(hash^channel)*16777619U;
+            }
+            printf("%s,%u,%u,%u,%u,%u,%s,%u,%u,%06x,%u,%u,%u,%u,%u,%u,%u,%08x\n",scenario,mode,extent,arg,rate,tick,event,speed,requested_b,rgb,unsigned(rt.call),unsigned(rt.step),unsigned(rt.next_time),brightness,r,g,b,hash);
+        };
+        for (tick=0;tick<=duration;tick+=10) {
+            bool command = tick == 0;
+            if (!strcmp(scenario,"pulse") && (tick==100 || tick==100+arg)) {
+                requested_b = tick==100 ? 255 : 0; command=true;
+            }
+            if (!strcmp(scenario,"rgb_step") && tick==10) { rgb=colors[1]; command=true; }
+            if (!strcmp(scenario,"rgb_pulse") && (tick==100 || tick==100+arg)) {
+                rgb=tick==100 ? colors[1] : colors[0]; command=true;
+            }
+            if (!strcmp(scenario,"periodic") && tick && tick%(1000/rate)==0) {
+                const bool high = ((tick*arg/1000)%2)==1; // arg = twice modulation frequency
+                speed=high?255:0; requested_b=high?255:64; rgb=high?colors[1]:colors[0]; command=true;
+            }
+            if (!strcmp(scenario,"rapid") && tick && tick%20==0) { speed=(tick/20)%2?255:0; command=true; }
+            if (command && tick) {
+                effect.setDynamicSpeed(0,speed);
+                effect.setDynamicBrightness(requested_b);
+                effect.setDynamicColor(0,rgb);
+            }
+            if (command) emit("command");
+            const unsigned before=frames, call=effect.getSegmentRuntime().call;
+            assert(spatial_service(effect));
+            if (frames!=before) emit(effect.getSegmentRuntime().call!=call?"step":"show");
+        }
+    };
+    for (uint8_t mode : modes) {
+        for (uint8_t level : levels) {
+            run("speed",mode,4,level,0,4000);
+            run("brightness",mode,4,level,0,200);
+        }
+        for (unsigned color=0;color<4;++color) run("rgb",mode,4,color,0,500);
+        run("rgb_step",mode,4,0,0,500);
+        run("speed",mode,8,128,0,1000);
+    }
+    for (uint8_t mode : {uint8_t(0),uint8_t(FX_MODE_RAINBOW),uint8_t(FX_MODE_BREATH),uint8_t(113),uint8_t(119),uint8_t(121),uint8_t(128)}) {
+        for (unsigned duration : {50U,100U,200U,500U}) {
+            run("pulse",mode,4,duration,0,1000);
+            run("rgb_pulse",mode,4,duration,0,1000);
+        }
+        for (unsigned frequency : {1U,2U,4U,8U})
+            for (unsigned rate : {10U,25U,50U}) run("periodic",mode,4,frequency,rate,4000);
+        run("rapid",mode,4,0,50,4000);
+    }
+}
+
 static void modulation_trace()
 {
     const uint8_t modes[] = {FX_MODE_STATIC, FX_MODE_RAINBOW, FX_MODE_BREATH,
@@ -786,6 +1090,11 @@ static void modulation_trace()
 int main()
 {
 #ifndef TEST_FX_BASELINE
+    if (const char *path = std::getenv("FX_AUDIO_2D_REPLAY")) { audio_2d_replay(path); return 0; }
+#ifndef AUDIO_2D_OLD
+    check_audio_2d_external();
+#endif
+    if (std::getenv("FX_AUDIO_2D_TRACE")) { audio_2d_trace(); return 0; }
     if (std::getenv("FX_MODULATION_TRACE")) { modulation_trace(); return 0; }
     check_dynamic_output();
     check_dynamic_deadline();

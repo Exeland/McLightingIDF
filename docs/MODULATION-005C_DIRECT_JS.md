@@ -1,5 +1,7 @@
 # MODULATION-005C — Direct UDP ATAG v2 из JavaScript
 
+> Исторический документ. UDP JSON v1 и ATAG v2 удалены из текущей прошивки. Действующий контракт — [ATAG v3](DIRECT-UDP-002_PROTOCOL.md).
+
 ## Модули
 
 - [AudioModulator](../tests/audio/audio_modulator.mjs) вычисляет Speed, Brightness и RGB по существующему алгоритму AUDIO-003C. Входом служат результаты AudioAnalyzer. Музыкальный анализ AUDIO-004A и локальные алгоритмы остаются доступны в стенде.

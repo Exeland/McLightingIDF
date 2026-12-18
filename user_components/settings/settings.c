@@ -50,6 +50,9 @@ enum
     X(SETTINGS_TYPE_INT, leds_anim.speed, 128, 0, SETTINGS_ANIM_SPEED_MAX)                    \
     X(SETTINGS_TYPE_INT, leds_anim.brght, 127, 0, SETTINGS_ANIM_BRIGHTNESS_MAX)               \
     X(SETTINGS_TYPE_INT, leds_anim.power_off, 0, 0, 1)                                        \
+    X(SETTINGS_TYPE_BOOL, direct_enabled, false, 0, 1) \
+    X(SETTINGS_TYPE_BOOL, direct_filtered, false, 0, 1) \
+    X(SETTINGS_TYPE_STR, direct_ip, "", 0, 0) \
     X(SETTINGS_TYPE_STR, mqtt.host, "", 0, 0)                                                 \
     X(SETTINGS_TYPE_STR, mqtt.base_topic, "", 0, 0)                                           \
     X(SETTINGS_TYPE_STR, mqtt.credentials.username, "", 0, 0)                                 \
@@ -150,6 +153,39 @@ bool settings_make_defaults(t_settings *out)
     return settings_validate(out);
 }
 
+bool settings_direct_ip_parse(const char *text, uint32_t *ip)
+{
+    uint8_t bytes[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned value = 0, digits = 0;
+        while (*text >= '0' && *text <= '9') {
+            value = value * 10 + (*text++ - '0');
+            if (++digits > 3 || value > 255) return false;
+        }
+        if (!digits || *text != (i == 3 ? '\0' : '.')) return false;
+        bytes[i] = value;
+        if (i != 3) ++text;
+    }
+    uint32_t address;
+    memcpy(&address, bytes, sizeof(address));
+    if (!address || address == UINT32_MAX || (bytes[0] >= 224 && bytes[0] <= 239)) return false;
+    *ip = address;
+    return true;
+}
+
+bool settings_direct_policy_snapshot(bool *enabled, bool *filtered, uint32_t *ip)
+{
+    char address[sizeof(settings_storage.direct_ip)];
+    taskENTER_CRITICAL();
+    const bool ready = settings_ready;
+    *enabled = settings_storage.direct_enabled;
+    *filtered = settings_storage.direct_filtered;
+    memcpy(address, settings_storage.direct_ip, sizeof(address));
+    taskEXIT_CRITICAL();
+    *ip = 0;
+    return ready && (!*filtered || settings_direct_ip_parse(address, ip));
+}
+
 bool settings_validate(const t_settings *settings)
 {
     if (!settings)
@@ -166,11 +202,15 @@ bool settings_validate(const t_settings *settings)
         else
         {
             int value;
-            memcpy(&value, ptr, sizeof(value));
+            if (range->size == sizeof(bool)) value = *ptr;
+            else memcpy(&value, ptr, sizeof(value));
             if (value < range->min || value > range->max)
                 return false;
         }
     }
+    uint32_t direct_ip;
+    if ((settings->direct_filtered || settings->direct_ip[0]) &&
+        !settings_direct_ip_parse(settings->direct_ip, &direct_ip)) return false;
     return true;
 }
 

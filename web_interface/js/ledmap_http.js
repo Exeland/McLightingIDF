@@ -9,8 +9,12 @@ class MapHttp {
     async binary() { return new Uint8Array(await this.request('ledmap.bin',{responseType:'arraybuffer'})); }
     store(data) { return this.json('ledmap.bin',{method:'POST',body:data,headers:{'Content-Type':'application/octet-stream'}}); }
     remove() { return this.json('ledmap.bin',{method:'DELETE'}); }
-    async identify(action, index) {
-        const uri = 'ledidentify/' + action + (action === 'select' ? '?index=' + index + '&brightness=64' : '');
+    async identify(action, index, illumination) {
+        const brightness = illumination?.brightness ?? 64;
+        const color = illumination?.color;
+        const hex = rgb => rgb.toString(16).padStart(6, '0');
+        const uri = 'ledidentify/' + action + (action === 'select' ? '?index=' + index +
+            '&brightness=' + brightness + (color === undefined ? '' : '&color=' + hex(color)) : '');
         let id;
         for (let attempt = 0; attempt < 5; attempt++) {
             try {
@@ -31,6 +35,13 @@ class MapHttp {
                 const expected = action === 'stop' ? 'normal' : action === 'select' ? 'selected' : 'blackout';
                 if (state.state !== expected || !state.output_valid || (action === 'select' && state.index !== index))
                     throw new Error('map_identify_error');
+                if (action === 'select' && color !== undefined) {
+                    if (!Number.isInteger(state.brightness) || state.brightness <= 0 || state.brightness > brightness)
+                        throw new Error('map_identify_error');
+                    const channel = shift => Math.floor(((color >> shift) & 255) * state.brightness / 255);
+                    const applied = (channel(16) << 16) | (channel(8) << 8) | channel(0);
+                    if (!applied || state.color !== hex(applied)) throw new Error('map_identify_error');
+                }
                 return state;
             }
             if (state.pending_id !== id || !state.pending) break;

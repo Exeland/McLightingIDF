@@ -208,6 +208,11 @@ public:
     uint32_t intervalAnchor = 0;
     uint32_t remainingStep = 0;
     uint16_t phaseOffset = 0;
+    uint32_t spatialPhase = 0, spatialAnchor = 0;
+    uint16_t spatialRate = 0, spatialExtent = 256;
+    uint8_t spatialDisplayed = 0;
+    bool externalSpeed = false, externalRgb = false, spatialDirty = false;
+    bool spatialShown = false, spatialPaused = false, spatialChanged = false;
 
     Segment_runtime() = default;
     ~Segment_runtime() { deallocateData(); }
@@ -284,6 +289,8 @@ public:
       setDynamicBrightness(uint8_t brightness),
       setDynamicColor(uint8_t segment, uint32_t primary),
       setDynamicSpeed(uint8_t segment, uint8_t speed),
+      setSpatialExternal(uint8_t segment, bool speed, bool rgb),
+      pauseSpatialTime(uint8_t segment),
       setRange(uint16_t i, uint16_t i2, uint32_t col),
       setShowCallback(show_callback cb),
       setTransitionMode(bool t),
@@ -360,9 +367,11 @@ public:
 
   CRGB *_leds = nullptr;
   Spatial _spatial;
-  uint16_t mode_spatial(spatial_fx::Effect kind);
+  bool renderSpatial(uint8_t mode, uint8_t phase, bool *changed = nullptr);
+  uint16_t spatialStep();
+  void advanceSpatial(segment_runtime &runtime, uint32_t nowUp);
+  void updateSpatialRate(segment_runtime &runtime, const segment &seg);
   static CRGB spatial_color(const SpatialFrame &, uint8_t x, uint8_t y, const void *context);
-  uint16_t mode_spatial_line(bool vertical);
   static uint32_t rainbow_wheel(uint8_t pos);
   uint16_t _length = 0;
   uint16_t _lengthRaw = 0;

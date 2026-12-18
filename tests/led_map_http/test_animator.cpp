@@ -2,6 +2,7 @@
 #include <cstdio>
 
 #include "../../main/led_animator.cpp"
+#include "../../user_components/http_app/direct_atag.h"
 
 const CRGB CRGB::Black(0, 0, 0);
 static TickType_t ticks;
@@ -283,203 +284,6 @@ static void previous_state_during_send()
     expected_pending = true;
 }
 
-static void check_direct_group()
-{
-    const char token[] = "0123456789abcdef0123456789abcdef";
-    const char wrong[] = "1123456789abcdef0123456789abcdef";
-    const uint32_t ip = 3, stream = 42;
-    led_control_t snapshot{};
-    snapshot.fields = LED_REALTIME_FIELDS;
-    snapshot.speed = 120;
-    snapshot.brightness = 160;
-    snapshot.color = 0xff8000;
-    const auto base = requested;
-    const auto original_stats = udp_stats;
-    const auto original_realtime_stats = realtime_stats;
-    const auto timeout = ms_ticks(LED_REALTIME_TIMEOUT_MS);
-
-    struct Controller {
-        decltype(realtime) session{};
-        led_udp_stats_t stats{};
-        t_settings_ledanim settings{};
-        void select() const
-        {
-            realtime = session;
-            udp_stats = stats;
-            requested = settings;
-        }
-        void save()
-        {
-            session = realtime;
-            stats = udp_stats;
-            settings = requested;
-        }
-    } first, second, outside;
-    first.settings = second.settings = outside.settings = base;
-    first.settings.brght = 40;
-    first.settings.color = 0x112233;
-    second.settings.brght = 210;
-    second.settings.color = 0x445566;
-    const auto first_base = first.settings;
-    const auto second_base = second.settings;
-    const auto check_speed_only_rejected = [&](const t_settings_ledanim &permanent) {
-        led_control_t speed_only{};
-        speed_only.fields = LED_CONTROL_SPEED;
-        speed_only.speed = 120;
-        const auto opened_at = realtime.last_update;
-        led_animator_udp_receive(ip, token, stream, 1, nullptr, &speed_only);
-        assert(!realtime.udp_started && realtime.sequence == 0 && !realtime.control.fields);
-        assert(realtime.last_update == opened_at && equal_anim(requested, permanent));
-    };
-    auto receive = [&](uint32_t sequence) {
-        led_animator_udp_receive(ip, token, stream, sequence, nullptr, &snapshot);
-    };
-
-    outside.select();
-    receive(1);
-    assert(!realtime.session && udp_stats.auth == 1);
-
-    const uint32_t individual = led_animator_direct_begin(ip, 0, token, DIRECT_ALL);
-    assert(individual);
-    led_animator_udp_receive(ip, token, individual, 1, nullptr, &snapshot);
-    assert(realtime.control.fields == LED_REALTIME_FIELDS && realtime.control.color == snapshot.color);
-    assert(led_animator_udp_end(ip, individual));
-
-    first.select();
-    const uint32_t first_id = led_animator_direct_begin(ip, stream, token, DIRECT_ALL);
-    assert(first_id);
-    ticks += timeout * 2; // The first participant can wait for HTTP preparation of the others.
-    led_animator_udp_receive(ip, wrong, stream, 1, nullptr, &snapshot);
-    led_animator_udp_receive(ip + 1, token, stream, 1, nullptr, &snapshot);
-    assert(udp_stats.auth == 2 && !realtime.control.fields);
-    check_speed_only_rejected(first_base);
-    receive(1);
-    assert(realtime.control.speed == 120 && realtime.control.brightness == 160 &&
-           realtime.control.color == 0xff8000);
-    run_owner_once();
-    assert(udp_stats.applied == 1 && equal_anim(requested, first_base));
-    first.save();
-
-    second.select();
-    const uint32_t second_id = led_animator_direct_begin(ip, stream, token, DIRECT_ALL);
-    assert(second_id && second_id != first_id);
-    check_speed_only_rejected(second_base);
-    receive(1);
-    assert(realtime.control.brightness == 160 && realtime.control.color == 0xff8000);
-    assert(equal_anim(requested, second_base));
-    snapshot.speed = 134;
-    snapshot.color = 0x123456;
-    receive(3); // Sequence 2 lost at this controller.
-    snapshot.speed = 190;
-    receive(3);
-    receive(2);
-    assert(realtime.control.speed == 134 && realtime.control.color == 0x123456);
-    assert(udp_stats.valid == 2 && udp_stats.duplicate == 1 && udp_stats.stale == 1);
-    second.save();
-
-    first.select();
-    ticks = realtime.last_update + timeout;
-    receive(4);
-    assert(!realtime.session && udp_stats.timeouts == 1 && equal_anim(requested, first_base));
-    first.save();
-
-    second.select();
-    ticks = realtime.last_update + timeout - 1;
-    receive(4);
-    assert(realtime.sequence == 4 && realtime.control.speed == 190);
-    second.save();
-
-    first.select();
-    assert(led_animator_direct_begin(ip, stream + 1, wrong, DIRECT_ALL));
-    receive(5);
-    assert(!realtime.control.fields);
-    led_animator_udp_receive(ip, wrong, stream + 1, 1, nullptr, &snapshot);
-    assert(realtime.sequence == 1);
-    first.save();
-
-    second.select();
-    receive(5);
-    assert(realtime.sequence == 5 && realtime.session == second_id);
-    assert(led_animator_udp_end(ip, second_id));
-    const auto new_second = led_animator_direct_begin(ip, stream + 1, wrong, DIRECT_ALL);
-    assert(new_second);
-    led_animator_udp_receive(ip, wrong, stream + 1, 1, nullptr, &snapshot);
-    second.save();
-
-    first.select();
-    led_animator_setspeed(90);
-    led_animator_udp_receive(ip, wrong, stream + 1, 2, nullptr, &snapshot);
-    assert(!realtime.session);
-
-    second.select();
-    led_animator_udp_receive(ip, wrong, stream + 1, 2, nullptr, &snapshot);
-    assert(realtime.session == new_second && realtime.sequence == 2);
-    assert(led_animator_udp_end(ip, new_second));
-    led_animator_udp_receive(ip, wrong, stream + 1, 3, nullptr, &snapshot);
-    assert(!realtime.session && !realtime.udp_token[0]);
-    // Broadcast the same sparse snapshot to two controllers with independent bases.
-    for (unsigned mask = 1; mask <= DIRECT_ALL; ++mask) {
-        const unsigned fields = ((mask & DIRECT_SPEED) ? LED_CONTROL_SPEED : 0) |
-            ((mask & DIRECT_BRIGHTNESS) ? LED_CONTROL_BRIGHTNESS : 0) |
-            ((mask & DIRECT_RGB) ? LED_CONTROL_COLOR : 0);
-        first.settings = first_base;
-        second.settings = second_base;
-        first.settings.speed = 55;
-        second.settings.speed = 175;
-        const led_control_t keepalive{};
-        const led_control_t active = {fields, 0, 0xabcdef, 90, 130, false};
-        led_control_t wrong_fields = active;
-        wrong_fields.fields = fields == LED_REALTIME_FIELDS ? LED_CONTROL_SPEED : LED_REALTIME_FIELDS;
-
-        Controller *members[] = {&first, &second};
-        for (auto *member : members) {
-            realtime = {};
-            requested = member->settings;
-            const auto joined = led_animator_direct_begin(ip, stream, token, mask);
-            assert(joined);
-            const auto prepared = realtime.last_update;
-            led_animator_udp_receive(ip, token, 0, 1, nullptr, &keepalive);
-            led_animator_udp_receive(ip, token, 0, 1, nullptr, &wrong_fields);
-            assert(!realtime.udp_started && !realtime.sequence && realtime.last_update == prepared);
-            led_animator_udp_receive(ip, token, 0, 1, nullptr, &active);
-            assert(realtime.udp_started && realtime.sequence == 1 && realtime.control.fields == fields);
-            const auto activated = realtime.last_update;
-            ++ticks;
-            led_animator_udp_receive(ip, token, 0, 2, nullptr, &wrong_fields);
-            assert(realtime.sequence == 1 && realtime.last_update == activated);
-            led_animator_udp_receive(ip, token, 0, 2, nullptr, &keepalive);
-            assert(realtime.sequence == 2 && realtime.last_update == ticks);
-            auto effective = requested;
-            merge_control(effective, realtime.control);
-            assert(effective.speed == (mask & DIRECT_SPEED ? active.speed : member->settings.speed));
-            assert(effective.brght == (mask & DIRECT_BRIGHTNESS ? active.brightness : member->settings.brght));
-            assert(effective.color == (mask & DIRECT_RGB ? active.color : member->settings.color));
-            member->save();
-        }
-
-        first.select();
-        assert(led_animator_udp_end(ip, realtime.session));
-        auto effective = requested;
-        merge_control(effective, realtime.control);
-        assert(equal_anim(effective, first.settings));
-
-        second.select();
-        assert(realtime.udp_started && realtime.control.fields == fields);
-        ticks = realtime.last_update + timeout;
-        led_animator_udp_receive(ip, token, 0, 3, nullptr, &keepalive);
-        assert(!realtime.session);
-        effective = requested;
-        merge_control(effective, realtime.control);
-        assert(equal_anim(effective, second.settings));
-    }
-    assert(!led_animator_direct_begin(ip, stream, token, 0));
-    assert(!led_animator_direct_begin(ip, stream, token, 8));
-    requested = base;
-    udp_stats = original_stats;
-    realtime_stats = original_realtime_stats;
-    puts("Direct UDP individual and independent group participants PASS");
-}
-
 using TimerHandle_t = void *;
 static TimerHandle_t http_server_logout_timer;
 static uint32_t login_ip_u32;
@@ -500,7 +304,6 @@ static esp_err_t httpd_resp_send(httpd_req_t *, const char *, size_t) { return E
 
 static void check_http_session_timeout()
 {
-    const char token[] = "0123456789abcdef0123456789abcdef";
     httpd_req_t req{3};
     http_session_refresh(req.ip);
     ticks += pdMS_TO_TICKS(HTTP_SESSION_MS) - 1;
@@ -508,23 +311,26 @@ static void check_http_session_timeout()
     assert(http_control_get(&outsider) == 404 && login_last_activity != ticks);
     assert(http_control_get(&req) == ESP_OK && login_last_activity == ticks);
 
-    const uint32_t session = led_animator_direct_begin(req.ip, 0, token, DIRECT_BRIGHTNESS);
+    const uint8_t id[16] = {220};
+    led_animator_direct_policy(true, false, 0);
+    led_control_t overlay{};
+    overlay.fields = LED_CONTROL_BRIGHTNESS;
+    overlay.brightness = requested.brght == 120 ? 121 : 120;
+    led_animator_direct_receive(req.ip, id, 1, &overlay);
+    const uint32_t session = realtime.session;
     assert(session);
     const auto previous_end = udp_stats.last_end.session_id;
     const auto started = ticks;
     const auto step = ms_ticks(100);
-    led_control_t overlay{};
-    overlay.fields = LED_CONTROL_BRIGHTNESS;
-    overlay.brightness = requested.brght == 120 ? 121 : 120;
-    uint32_t sequence = 1;
+    uint32_t sequence = 2;
     for (; ticks - started < pdMS_TO_TICKS(HTTP_SESSION_MS); ticks += step)
-        led_animator_udp_receive(req.ip, token, 0, sequence++, nullptr, &overlay);
+        led_animator_direct_receive(req.ip, id, sequence++, &overlay);
 
     assert(login_last_activity == started);
     logout_timer_ap_cb(nullptr);
     assert(!http_session_owner() && http_control_get(&req) == 404);
     assert(realtime.session == session && udp_stats.last_end.session_id == previous_end);
-    led_animator_udp_receive(req.ip, token, 0, sequence, nullptr, &overlay);
+    led_animator_direct_receive(req.ip, id, sequence, &overlay);
     assert(realtime.sequence == sequence && !login_ip_u32);
     on_owner_yield = [] {
         if (!realtime.session) {
@@ -546,121 +352,8 @@ static void check_http_session_timeout()
     ticks += pdMS_TO_TICKS(HTTP_SESSION_MS);
     logout_timer_ap_cb(nullptr);
     assert(!http_session_owner() && !realtime.session);
+    led_animator_direct_policy(false, false, 0);
     puts("HTTP authorization expires independently of Direct UDP PASS");
-}
-
-static void check_udp()
-{
-    const char token[] = "0123456789abcdef0123456789abcdef";
-    const char wrong[] = "0123456789abcdef0123456789abcdee";
-    const uint32_t ip = 3, other = 4;
-    uint32_t session = led_animator_udp_begin(ip, token);
-    assert(session && !led_animator_udp_begin(other, wrong));
-    led_control_t speed{};
-    speed.fields = LED_CONTROL_SPEED;
-    speed.speed = 120;
-    assert(!led_animator_http_submit(other, session, 1, &speed, nullptr));
-    assert(led_animator_http_submit(ip, session, 1, &speed, nullptr));
-
-    modulation_command_t pulse{};
-    pulse.op = MOD_UPSERT;
-    pulse.spec.type = MOD_PULSE;
-    pulse.spec.target = MOD_SPEED;
-    pulse.spec.mix = MOD_ADD;
-    pulse.spec.to[0] = 60;
-    pulse.spec.duration = pulse.spec.release = 60;
-    pulse.restart = true;
-    led_animator_udp_receive(ip, nullptr, 0, 0, nullptr, nullptr);
-    led_animator_udp_receive(ip, wrong, session, 2, &pulse, nullptr);
-    led_animator_udp_receive(other, token, session, 2, &pulse, nullptr);
-    led_animator_udp_receive(ip, token, session + 1, 2, &pulse, nullptr);
-    assert(!modulation.slots[0].occupied);
-    led_animator_udp_receive(ip, token, session, 3, &pulse, nullptr); // sequence 2 lost
-    const auto started = modulation.slots[0].started;
-    assert(modulation.slots[0].occupied);
-    modulation_ms += 20;
-    led_animator_udp_receive(ip, token, session, 3, &pulse, nullptr);
-    led_animator_udp_receive(ip, token, session, 2, &pulse, nullptr);
-    assert(modulation.slots[0].started == started);
-    assert(!led_animator_http_submit(ip, session, 4, &speed, nullptr));
-    led_udp_stats_t stats{};
-    led_animator_udp_stats(&stats);
-    assert(stats.active && stats.received == 7 && stats.valid == 1 &&
-           stats.duplicate == 1 && stats.stale == 1 && stats.auth == 3 && stats.format == 1 &&
-           stats.sequence == 3);
-    run_owner_once();
-    led_animator_udp_stats(&stats);
-    assert(stats.applied == 1);
-    ticks = realtime.last_update + ms_ticks(LED_REALTIME_TIMEOUT_MS);
-    led_animator_udp_receive(ip, token, session, 4, nullptr, nullptr);
-    led_animator_udp_stats(&stats);
-    assert(!stats.active && stats.timeouts == 1 && stats.sequence == 3);
-    assert(strcmp(stats.last_end.end_reason, "watchdog") == 0);
-    assert(stats.last_end.session_id == session && stats.last_end.last_sequence == 3);
-    assert(stats.last_end.rx_valid == 1 && stats.last_end.rx_invalid == 6);
-    assert(stats.last_end.rx_sequence_errors == 2 && stats.last_end.rx_token_errors == 1 &&
-           stats.last_end.rx_ip_errors == 1);
-    assert(stats.last_end.last_packet_age_ms == LED_REALTIME_TIMEOUT_MS);
-    assert(!modulation.slots[0].occupied && !realtime.udp_token[0]);
-
-    session = led_animator_udp_begin(ip, token);
-    assert(session && !led_animator_udp_end(other, session));
-    led_animator_udp_receive(ip, token, session, 1, nullptr, nullptr);
-    assert(led_animator_udp_end(ip, session));
-    led_animator_udp_receive(ip, token, session, 2, &pulse, nullptr);
-    assert(!realtime.session && !modulation.slots[0].occupied);
-
-    session = led_animator_udp_begin(ip, token);
-    assert(session);
-    led_animator_setspeed(90); // WEB path
-    led_animator_udp_receive(ip, token, session, 1, &pulse, nullptr);
-    assert(!realtime.session);
-    session = led_animator_udp_begin(ip, token);
-    assert(session);
-    uint32_t generation = 1;
-    assert(led_animator_apply_control(&speed, &generation, 1)); // MQTT path
-    led_animator_udp_receive(ip, token, session, 1, &pulse, nullptr);
-    assert(!realtime.session);
-    session = led_animator_udp_begin(ip, token);
-    assert(session);
-    led_animator_setpower(false);
-    led_animator_udp_receive(ip, token, session, 1, &pulse, nullptr);
-    assert(!realtime.session && !led_animator_udp_begin(ip, token));
-    assert(strcmp(udp_stats.last_end.end_reason, "manual_control") == 0);
-    led_animator_setpower(true);
-    ticks = UINT32_MAX - 2;
-    session = led_animator_direct_begin(ip, 0, token, DIRECT_SPEED);
-    assert(session && !led_animator_realtime_begin());
-    led_animator_udp_receive(ip, token, 0, 1, nullptr, &speed);
-    ticks += 4;
-    led_animator_udp_receive(ip, token, 0, 2, nullptr, &speed);
-    ticks += ms_ticks(LED_REALTIME_TIMEOUT_MS) - 1;
-    led_animator_udp_receive(ip, wrong, 0, 3, nullptr, &speed);
-    led_animator_udp_stats(&stats);
-    assert(stats.active && stats.sequence == 2 && stats.last_end.session_id != session);
-    ++ticks;
-    led_animator_udp_receive(ip, nullptr, 0, 0, nullptr, nullptr);
-    assert(realtime.session == session && realtime.sequence == 2);
-    led_animator_udp_stats(&stats);
-    assert(!stats.active && !realtime.session && !realtime.control.fields);
-    assert(stats.last_end.session_id == session && stats.last_end.rx_valid == 2 &&
-           stats.last_end.rx_invalid == 2 && stats.last_end.last_packet_age_ms == 500 &&
-           stats.last_end.max_packet_gap_ms == 4 * portTICK_PERIOD_MS &&
-           stats.last_end.duration_ms == 500 + 4 * portTICK_PERIOD_MS);
-    assert(led_animator_direct_begin(ip, 0, token, DIRECT_SPEED));
-    led_animator_udp_cancel();
-    assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "udp_shutdown") == 0 &&
-           udp_stats.last_end.last_packet_age_ms == UINT32_MAX);
-    assert(led_animator_direct_begin(ip, 0, token, DIRECT_SPEED));
-    end_output(ESP_FAIL);
-    assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "output_fault") == 0);
-    end_output(ESP_OK);
-    assert(led_animator_direct_begin(ip, 0, token, DIRECT_SPEED));
-    led_animator_suspend_output(true);
-    assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "output_suspend") == 0);
-    led_animator_suspend_output(false);
-    output_resume_pending = false;
-    puts("UDP sequence, token, watchdog, close and takeover PASS");
 }
 
 static void check_modulation()
@@ -716,6 +409,28 @@ static void check_modulation()
     run_owner_once();
     assert(user_brightness == 109 && !led_animator_realtime_submit(session, 2, &empty, &ramp));
     assert(ws2812fx.manual_brightness_writes == manual_before + 1);
+
+    session = led_animator_realtime_begin();
+    modulation_command_t speed{};
+    speed.op = MOD_UPSERT;
+    speed.spec.target = MOD_SPEED;
+    speed.spec.type = MOD_SET;
+    speed.spec.to[0] = 100;
+    modulation_command_t color = speed;
+    color.slot = 1;
+    color.spec.target = MOD_COLOR;
+    color.spec.to[0] = 255;
+    assert(session && led_animator_realtime_submit(session, 1, &empty, &speed));
+    assert(led_animator_realtime_submit(session, 2, &empty, &color));
+    run_owner_once();
+    assert(ws2812fx.external_speed && ws2812fx.external_rgb);
+    color.op = MOD_REMOVE;
+    assert(led_animator_realtime_submit(session, 3, &empty, &color));
+    run_owner_once();
+    assert(ws2812fx.external_speed && !ws2812fx.external_rgb);
+    assert(led_animator_realtime_end(session));
+    run_owner_once();
+    assert(!ws2812fx.external_speed && !ws2812fx.external_rgb);
 }
 
 static void check_realtime()
@@ -739,6 +454,7 @@ static void check_realtime()
     run_owner_once();
     assert(user_brightness == 200 && equal_anim(base, request_snapshot()));
     assert(ws2812fx.dynamic_brightness_writes == dynamic_before + 1);
+    assert(ws2812fx.external_speed && ws2812fx.external_rgb);
     assert(realtime_stats.applied == 1 && realtime_stats.superseded == 1 && saves == before);
     ticks += pdMS_TO_TICKS(LED_REALTIME_TIMEOUT_MS);
     assert(!led_animator_realtime_update(session, 3, &brightness));
@@ -800,6 +516,144 @@ static void check_realtime()
     assert(led_animator_configuration_changed());
     on_idle = nullptr;
     assert(config.leds_anim.brght == 111 && !led_animator_realtime_update(current, 2, &brightness));
+}
+
+static bool receive_v3(uint32_t ip, uint8_t id, unsigned mask, uint32_t sequence)
+{
+    uint8_t bytes[35] = {'M', 'L', 3, 0};
+    for (unsigned n = 0; n < 4; ++n) bytes[4+n] = sequence >> (8*n);
+    bytes[8] = id;
+    size_t size = 24;
+    if (mask & 1) { bytes[size++] = 1; bytes[size++] = 1; bytes[size++] = 120; }
+    if (mask & 2) { bytes[size++] = 2; bytes[size++] = 1; bytes[size++] = 160; }
+    if (mask & 4) {
+        bytes[size++] = 3; bytes[size++] = 3;
+        bytes[size++] = 0xff; bytes[size++] = 0x80; bytes[size++] = 0;
+    }
+    direct_atag_t packet;
+    if (!direct_atag_parse(bytes, size, &packet)) return false;
+    uint32_t valid = udp_stats.valid;
+    led_animator_direct_receive(ip, packet.id, packet.sequence, &packet.snapshot);
+    return udp_stats.valid != valid;
+}
+
+static void check_atag_v3_vectors()
+{
+    FILE *fixture = fopen("tests/direct_atag/vectors_v3.txt", "r");
+    assert(fixture);
+    char name[32], hex[1025];
+    int mask;
+    unsigned count = 0;
+    while (fscanf(fixture, "%31s %d %1024s", name, &mask, hex) == 3) {
+        uint8_t bytes[512];
+        const size_t size = strlen(hex) / 2;
+        for (size_t i = 0; i < size; ++i) {
+            unsigned byte;
+            assert(sscanf(hex + 2*i, "%2x", &byte) == 1);
+            bytes[i] = byte;
+        }
+        direct_atag_t packet{};
+        assert(direct_atag_parse(bytes, size, &packet) == (mask >= 0));
+        if (mask >= 0) {
+            assert(!memcmp(packet.id, bytes + 8, 16));
+            const unsigned fields = ((mask & 1) ? LED_CONTROL_SPEED : 0) |
+                ((mask & 2) ? LED_CONTROL_BRIGHTNESS : 0) | ((mask & 4) ? LED_CONTROL_COLOR : 0);
+            assert(packet.snapshot.fields == fields);
+        }
+        ++count;
+    }
+    fclose(fixture);
+    assert(count == 13);
+}
+
+static void check_direct_v3()
+{
+    check_atag_v3_vectors();
+    const uint32_t a = 1, b = 2;
+    ticks = UINT32_MAX - ms_ticks(250);
+    assert(!receive_v3(a, 1, 1, 1)); // default disabled
+    led_animator_direct_policy(true, false, 0);
+    assert(!receive_v3(a, 1, 0, 1) && !receive_v3(a, 1, 1, 0));
+    const uint8_t malformed[] = {'M', 'L', 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 1, 1, 90, 1, 1, 91};
+    direct_atag_t parsed{};
+    assert(!direct_atag_parse(malformed, sizeof(malformed), &parsed));
+    assert(!direct_atag_parse(malformed, sizeof(malformed)-1, &parsed));
+    // Feed the same broadcast payload to two isolated Animator states.
+    const auto empty = realtime;
+    assert(receive_v3(a, 200, 3, 1));
+    const auto first = realtime;
+    const uint8_t v2[] = {'M', 'L', 2, 0, 2, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0,
+                          0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 255};
+    const char json_v1[] = "{\"version\":1,\"session\":5,\"sequence\":9,\"keepalive\":true,"
+                           "\"token\":\"0123456789abcdef0123456789abcdef\"}";
+    assert(!direct_atag_parse(v2, sizeof(v2), &parsed));
+    led_animator_udp_invalid();
+    assert(!direct_atag_parse(reinterpret_cast<const uint8_t *>(json_v1), sizeof(json_v1)-1, &parsed));
+    led_animator_udp_invalid();
+    assert(realtime.session == first.session && realtime.last_update == first.last_update &&
+           realtime.sequence == first.sequence && realtime.control.speed == first.control.speed);
+    realtime = empty;
+    assert(receive_v3(a, 200, 3, 1));
+    assert(realtime.control.fields == first.control.fields && realtime.sequence == first.sequence);
+    realtime = empty;
+    const auto base = requested;
+    for (unsigned mask = 1; mask <= 7; ++mask) {
+        assert(receive_v3(a, mask, mask, 1));
+        led_udp_stats_t stats;
+        led_animator_udp_stats(&stats);
+        assert(stats.active_version == 3 && stats.active_mask == mask && stats.source_ip == a);
+        auto combined = requested;
+        merge_control(combined, realtime.control);
+        assert(combined.speed == (mask & 1 ? 120 : base.speed));
+        assert(combined.brght == (mask & 2 ? 160 : base.brght));
+        assert(combined.color == (mask & 4 ? 0xff8000 : base.color));
+        run_owner_once();
+        assert(ws2812fx.external_speed == bool(mask & 1) && ws2812fx.external_rgb == bool(mask & 4));
+        const auto timestamp = realtime.last_update;
+        assert(!receive_v3(b, mask, mask, 2) && !receive_v3(a, 50, mask, 2));
+        assert(!receive_v3(a, mask, mask, 1) && realtime.last_update == timestamp);
+        assert(!led_animator_realtime_begin());
+        assert(!led_animator_realtime_end(realtime.session));
+        ticks = timestamp + ms_ticks(500);
+        run_owner_once();
+        assert(!realtime.session && equal_anim(requested, base));
+        assert(!ws2812fx.external_speed && !ws2812fx.external_rgb);
+        assert(strcmp(udp_stats.last_end.end_reason, "watchdog") == 0);
+        assert(!receive_v3(a, mask, mask, 3));
+    }
+
+    assert(led_animator_realtime_begin());
+    assert(!receive_v3(a, 50, 1, 1));
+    assert(led_animator_realtime_end(realtime.session));
+    assert(receive_v3(a, 50, 1, 1));
+    led_animator_setspeed(113);
+    assert(!receive_v3(a, 50, 1, 2));
+    assert(receive_v3(a, 51, 1, 1));
+    const led_control_t manual{LED_CONTROL_SPEED, 0, 0, 114, 0, false};
+    assert(led_animator_apply_control(&manual, nullptr, 0));
+    for (unsigned n = 0; n < 20; ++n) {
+        assert(receive_v3(a, 60+n, 1, 1));
+        assert(!receive_v3(a, 51, 1, 2+n));
+        ticks += ms_ticks(500);
+        led_udp_stats_t stats;
+        led_animator_udp_stats(&stats);
+        assert(!stats.active);
+    }
+    assert(retired_count == 8);
+    assert(!receive_v3(a, 79, 1, 2));
+    ticks += ms_ticks(50000);
+    assert(!receive_v3(a, 51, 1, 23));
+    ticks += ms_ticks(5000);
+    assert(!receive_v3(a, 51, 1, 24));
+    assert(receive_v3(a, 100, 1, 1));
+    led_animator_direct_policy(true, true, b);
+    assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "direct_policy_changed") == 0);
+    assert(!receive_v3(a, 101, 1, 1));
+    assert(receive_v3(b, 101, 1, 1) && receive_v3(b, 101, 0, 2));
+    led_animator_direct_policy(false, true, b);
+    assert(!realtime.session && !receive_v3(b, 102, 1, 1));
+    puts("PASS Direct v3 parser, channel masks, ownership, replay, policy and timer wrap");
 }
 
 int main()
@@ -1002,20 +856,20 @@ int main()
 
     check_realtime();
     check_modulation();
-    check_direct_group();
-    check_udp();
     check_http_session_timeout();
-    const char token[] = "0123456789abcdef0123456789abcdef";
-    assert(led_animator_direct_begin(3, 0, token, DIRECT_SPEED));
+    led_animator_direct_policy(true, false, 0);
+    assert(receive_v3(3, 230, DIRECT_SPEED, 1));
     run(LED_IDENTIFY_START, LED_IDENTIFY_OK);
     assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "identify") == 0);
     run(LED_IDENTIFY_STOP, LED_IDENTIFY_OK);
-    assert(led_animator_direct_begin(3, 0, token, DIRECT_SPEED));
+    assert(receive_v3(3, 231, DIRECT_SPEED, 1));
     config.leds.cnt = led_count == 63 ? 64 : 63;
     on_idle = run_owner_once;
     assert(led_animator_configuration_changed());
     on_idle = nullptr;
     assert(!realtime.session && strcmp(udp_stats.last_end.end_reason, "animator_restart") == 0);
+    led_animator_direct_policy(false, false, 0);
+    check_direct_v3();
     delete[] leds;
     delete[] ws2812_pixel;
     puts("PASS Animator mailbox, frames, late completion, expiry, priority, OTA, output errors and restart");

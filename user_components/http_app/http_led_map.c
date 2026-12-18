@@ -219,11 +219,11 @@ static esp_err_t identify_info(httpd_req_t *req)
                        info.mode == LED_IDENTIFY_DARK ? "blackout" : "normal";
     char body[256];
     int n = snprintf(body, sizeof(body),
-                     "{\"state\":\"%s\",\"device_count\":%u,\"index\":%d,\"brightness\":%u,"
+                     "{\"state\":\"%s\",\"device_count\":%u,\"index\":%d,\"brightness\":%u,\"color\":\"%06" PRIx32 "\","
                      "\"timeout_ms\":%u,\"remaining_ms\":%" PRIu32 ",\"pending\":%s,"
                      "\"pending_id\":%" PRIu32 ",\"last_id\":%" PRIu32 ","
                      "\"last_result\":\"%s\",\"output_valid\":%s}",
-                     mode, (unsigned)info.device_count, info.index, (unsigned)info.brightness,
+                     mode, (unsigned)info.device_count, info.index, (unsigned)info.brightness, info.color,
                      LED_IDENTIFY_TIMEOUT_MS, info.remaining_ms, boolean(info.pending_id != 0),
                      info.pending_id, info.last_id, result_name(info.last_result),
                      boolean(info.output_valid));
@@ -245,30 +245,50 @@ static bool decimal(const char *text, unsigned limit, unsigned *out)
     return true;
 }
 
-static bool select_query(httpd_req_t *req, unsigned *index, unsigned *brightness)
+static bool rgb_hex(const char *text, uint32_t *color)
+{
+    if (strlen(text) != 6) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < 6; i++) {
+        const char c = text[i];
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return false;
+        value = (value << 4) | digit;
+    }
+    *color = value;
+    return value != 0;
+}
+
+static bool select_query(httpd_req_t *req, unsigned *index, unsigned *brightness, uint32_t *color)
 {
     char query[64];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) return false;
-    char *second = strchr(query, '&');
-    if (!second) return false;
-    *second++ = '\0';
-    const char *first = query;
-    const char *other = second;
-    if (strncmp(first, "brightness=", 11) == 0) {
-        first = second;
-        other = query;
+    unsigned fields = 0;
+    for (char *field = query; field;) {
+        char *next = strchr(field, '&');
+        if (next) *next++ = '\0';
+        if (!(fields & 1U) && strncmp(field, "index=", 6) == 0 &&
+            decimal(field + 6, UINT16_MAX, index)) fields |= 1U;
+        else if (!(fields & 2U) && strncmp(field, "brightness=", 11) == 0 &&
+                 decimal(field + 11, UINT8_MAX, brightness) && *brightness > 0) fields |= 2U;
+        else if (!(fields & 4U) && strncmp(field, "color=", 6) == 0 &&
+                 rgb_hex(field + 6, color)) fields |= 4U;
+        else return false;
+        field = next;
     }
-    return strncmp(first, "index=", 6) == 0 && strncmp(other, "brightness=", 11) == 0 &&
-           decimal(first + 6, UINT16_MAX, index) && decimal(other + 11, UINT8_MAX, brightness) &&
-           *brightness > 0;
+    return (fields & 3U) == 3U;
 }
 
 static esp_err_t identify_command(httpd_req_t *req, led_identify_command_t command)
 {
     if (req->content_len) return reject(req, "400 Bad Request", true);
     unsigned index = 0, brightness = 0;
+    uint32_t color = 0xffffffU;
     if (command == LED_IDENTIFY_SELECT) {
-        if (!select_query(req, &index, &brightness)) return reject(req, "400 Bad Request", false);
+        if (!select_query(req, &index, &brightness, &color)) return reject(req, "400 Bad Request", false);
         led_identify_info_t info;
         if (!led_animator_identify_info(&info)) return reject(req, "503 Service Unavailable", false);
         if (index >= info.device_count) return reject(req, "400 Bad Request", false);
@@ -276,8 +296,8 @@ static esp_err_t identify_command(httpd_req_t *req, led_identify_command_t comma
         return reject(req, "400 Bad Request", false);
     }
     uint32_t id;
-    const led_identify_result_t r = led_animator_identify(command, (uint16_t)index,
-                                                         (uint8_t)brightness, &id);
+    const led_identify_result_t r = led_animator_identify_color(command, (uint16_t)index,
+                                                               (uint8_t)brightness, color, &id);
     const char *status;
     switch (r) {
     case LED_IDENTIFY_OK: status = "200 OK"; break;

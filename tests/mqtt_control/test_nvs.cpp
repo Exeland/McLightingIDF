@@ -195,5 +195,27 @@ int main()
            !readback.mqtt.enabled && readback.mqtt.profile == MQTT_PROFILE_CUSTOM &&
            readback.mqtt.port == 1883);
 
+    assert(!readback.direct_enabled && !readback.direct_filtered && !readback.direct_ip[0]);
+    readback.direct_enabled = true;
+    readback.direct_filtered = true;
+    strcpy(readback.direct_ip, "192.168.0.16");
+    assert(app_storage_write_settings(&readback) == ESP_OK);
+    assert(app_storage_read_settings(&spatial, &fresh) == ESP_OK &&
+           spatial.direct_enabled && spatial.direct_filtered &&
+           !strcmp(spatial.direct_ip, "192.168.0.16"));
+    uint32_t ipv4;
+    assert(settings_direct_ip_parse(spatial.direct_ip, &ipv4));
+    const auto *network = reinterpret_cast<const uint8_t *>(&ipv4);
+    assert(network[0] == 192 && network[1] == 168 && network[2] == 0 && network[3] == 16);
+    for (const char *invalid : {"", "0.0.0.0", "224.1.1.1", "255.255.255.255", "256.0.0.1",
+                                "1.2.3", "1.2.3.4.5", "1.2.3.-4", "1.2.3.4 "}) {
+        assert(!settings_direct_ip_parse(invalid, &ipv4));
+    }
+    strcpy(spatial.direct_ip, "256.1.2.3");
+    assert(app_storage_write_settings(&spatial) == ESP_ERR_INVALID_ARG);
+    assert(app_storage_read_settings(&spatial, &fresh) == ESP_OK &&
+           !strcmp(spatial.direct_ip, "192.168.0.16"));
+    puts("PASS Direct v3 NVS migration, IPv4 validation and persistence");
+
     puts("PASS unified settings storage: legacy MQTT migration, truncated record, defaults");
 }

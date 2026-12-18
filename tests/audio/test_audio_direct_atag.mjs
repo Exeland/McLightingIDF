@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { AudioAnalyzer } from './audio_analyzer.mjs';
 import { AudioModulator } from './audio_modulator.mjs';
-import { encodeAtagV2 } from './audio_direct_atag.mjs';
+import { encodeAtagV3 } from './audio_direct_atag.mjs';
 import { DirectCadence, directSnapshot } from './audio_direct_stream.mjs';
 import { DirectLab } from './audio_direct_lab.mjs';
 import { RATE, SAMPLES } from './audio_protocol.mjs';
@@ -14,15 +14,15 @@ const base = { speed: 10, brightness: 20, color: { r: 30, g: 40, b: 50 } };
 const sample = { speed: 120, brightness: 160, color: { r: 255, g: 128, b: 0 } };
 
 test('canonical encoder matches the shared binary vector', () => {
-  const fixtures = readFileSync(new URL('../direct_atag/vectors.txt', import.meta.url), 'utf8');
-  const hex = fixtures.split(/\r?\n/).find(line => line.startsWith('full 7 ')).split(' ')[2];
-  const bytes = encodeAtagV2(token, 0x12345678, sample);
+  const fixtures = readFileSync(new URL('../direct_atag/vectors_v3.txt', import.meta.url), 'utf8');
+  const hex = fixtures.split(/\r?\n/).find(line => line.startsWith('snapshot_7 7 ')).split(' ')[2];
+  const bytes = encodeAtagV3(token, 1, sample);
   assert.ok(bytes instanceof Uint8Array);
   assert.equal(bytes.length, 35);
   assert.equal(Buffer.from(bytes).toString('hex'), hex);
-  assert.throws(() => encodeAtagV2(token, 0x100000000, sample), RangeError);
-  assert.throws(() => encodeAtagV2(token.slice(1), 1, sample), RangeError);
-  assert.throws(() => encodeAtagV2(token, 1, { ...sample, speed: 256 }), RangeError);
+  assert.throws(() => encodeAtagV3(token, 0x100000000, sample), RangeError);
+  assert.throws(() => encodeAtagV3(token.slice(1), 1, sample), RangeError);
+  assert.throws(() => encodeAtagV3(token, 1, { ...sample, speed: 256 }), RangeError);
 });
 
 test('zero or changed mask cannot start a Direct control stream', () => {
@@ -34,7 +34,7 @@ test('zero or changed mask cannot start a Direct control stream', () => {
 for (let mask = 1; mask <= 7; mask++) {
   test('complete snapshot with channel mask ' + mask, () => {
     const snapshot = directSnapshot({ mask, speed: 0, brightness: 255, r: 0, g: 255, b: 0 }, mask);
-    const packet = encodeAtagV2(token, 0xffffffff, snapshot, mask);
+    const packet = encodeAtagV3(token, 0xffffffff, snapshot, mask);
     assert.deepEqual(Object.keys(snapshot), ['speed', 'brightness', 'color'].filter((_, bit) => mask & (1 << bit)));
     assert.deepEqual([...packet.slice(24)], [
       ...(mask & 1 ? [1, 1, 0] : []),
@@ -87,7 +87,7 @@ for (const fixture of vectors) {
         if (result.fresh) cadence.update(directSnapshot(result));
       });
       cadence.tick(now, snapshot => {
-        const packet = encodeAtagV2(token, ++transmitted, snapshot);
+        const packet = encodeAtagV3(token, ++transmitted, snapshot);
         assert.equal(packet.length, 35);
         assert.equal(packet[26], modulator.snapshot().speed);
         assert.equal(packet[29], modulator.snapshot().brightness);
@@ -109,7 +109,7 @@ test('one speed-only broadcast preserves both participants’ brightness and RGB
   let sent = 0;
   for (const now of [0, 20]) {
     cadence.tick(now, snapshot => {
-      const packet = encodeAtagV2(token, now / 20 + 1, snapshot, mask);
+      const packet = encodeAtagV3(token, now / 20 + 1, snapshot, mask);
       sent++;
       assert.deepEqual([...packet.slice(24)], [1, 1, 120]);
       const applyBroadcast = permanent => ({ ...permanent, speed: packet[26] });

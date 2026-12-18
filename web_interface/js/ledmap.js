@@ -80,7 +80,7 @@ function openLedMap() {
         if (preview) return;
         input('width').value = draft.width; input('height').value = draft.height;
     }
-    let editorScroll = 0;
+    let editorScroll = 0, storageKey, storageValue;
     const scan = bindMapCamera(scanView, signal, {
         available:() => !busy && Boolean(draft && count) && !stroke,
         lock:locked => { busy = locked; if (!signal.aborted) render(); },
@@ -88,6 +88,7 @@ function openLedMap() {
             if (deviceCount !== count) throw new Error('map_bad_count');
             return identify.stop();
         },
+        checkpoint,
         apply:map => {
             if (map.points.length !== count) return false;
             draft.applyGenerate(map);
@@ -106,6 +107,52 @@ function openLedMap() {
             action('scan-open').focus({preventScroll:true});
         }
     });
+    webSession.work(scan.active, scan.watching);
+    async function findCheckpoint() {
+        if (storageKey) return;
+        try {
+            const {id} = JSON.parse(await apiRequest('discovery.json', {timeout:2000, signal}));
+            if (typeof id === 'string' && /^mclighting-[0-9a-f]{12}$/.test(id))
+                storageKey = 'mclighting.ledmap.recovery.' + id;
+        } catch (_) { /* Keep the editor usable without local recovery storage. */ }
+    }
+
+    function checkpoint() {
+        if (!storageKey || !draft) return;
+        try {
+            const results = scan.checkpoint();
+            const next = changed() || results ? JSON.stringify({
+                draft:changed() ? draft.snapshot() : null, scanApplied, results
+            }) : null;
+            if (next === storageValue) return;
+            if (next === null) localStorage.removeItem(storageKey);
+            else localStorage.setItem(storageKey, next);
+            storageValue = next;
+        } catch (_) { /* The in-memory draft remains usable. */ }
+    }
+
+    function restoreCheckpoint() {
+        if (!storageKey) return false;
+        try {
+            const saved = JSON.parse(localStorage.getItem(storageKey));
+            if (!saved) return false;
+            const map = saved.draft;
+            const results = saved.results;
+            if (map && map.points.length === count) {
+                LedMap.encode(map);
+                draft = MapDraft.from(map);
+                if (LedMap.integer(map.cursor, 1, count + 1)) draft.setCursor(map.cursor);
+                scanApplied = Boolean(saved.scanApplied);
+            }
+            if (results?.points?.length === count && LedMap.dimensions(results.grid?.width, results.grid?.height) &&
+                results.points.every((point, index) => point.index === index &&
+                    ['FOUND','NOT_FOUND','PENDING','AMBIGUOUS'].includes(point.status) &&
+                    (point.status !== 'FOUND' || (Array.isArray(point.grid) && point.grid.length === 2 &&
+                        point.grid.every(Number.isFinite)))))
+                scan.restore(results);
+            return changed() || scan.unapplied();
+        } catch (_) { return false; }
+    }
     function render() {
         fields.disabled = busy || !draft || !count;
         for (const el of root.querySelectorAll('[data-needs-map]')) el.disabled = busy || !draft || !count;
@@ -126,6 +173,7 @@ function openLedMap() {
         const dirty = changed();
         output('draft').textContent = dirty ? lang('map_dirty') : '';
         output('draft').hidden = !dirty;
+        checkpoint();
         if (dirty || !scanView.hidden) addEventListener('beforeunload', guardNavigation, {signal});
         else removeEventListener('beforeunload', guardNavigation);
         if (!draft) return;
@@ -232,7 +280,8 @@ function openLedMap() {
             return false;
         } finally { busy = false; if (!signal.aborted) render(); }
     }
-    async function read() {
+    async function read(recover = false) {
+        if (recover) await findCheckpoint();
         const state = await http.status();
         if (!LedMap.integer(state.device_count,1,LedMap.max)) {
             count = undefined;
@@ -253,7 +302,8 @@ function openLedMap() {
         input('genWidth').value = Math.min(count,16);
         input('genHeight').value = Math.ceil(count / Math.min(count,16));
         showMessage('connected');
-        notice(valid ? 'map_loaded' : stored === 'absent' ? 'map_absent' : 'map_incompatible');
+        notice(recover && restoreCheckpoint() ? 'web_session_map_recovered' :
+            valid ? 'map_loaded' : stored === 'absent' ? 'map_absent' : 'map_incompatible');
     }
     async function saveMap() {
         if (!draft || !count || !await identify.stop()) return false;
@@ -290,6 +340,9 @@ function openLedMap() {
         await scan.cancelScan();
         busy = true; render();
         await identify.stop();
+        if (storageKey) {
+            try { localStorage.removeItem(storageKey); } catch (_) { /* Optional storage. */ }
+        }
         scope.abort();
         redirect('settings.html');
     }
@@ -308,19 +361,6 @@ function openLedMap() {
         input('order').value = input('shape').value === 'rect' ? 'row_snake' : orders[input('shape').value][0];
     }
     function generator() { return LedMap.generate(count,input('genWidth').valueAsNumber,input('genHeight').valueAsNumber,input('shape').value,input('order').value); }
-    function exportBinary() {
-        const url = URL.createObjectURL(new Blob([LedMap.encode(draft.map())],{type:'application/octet-stream'}));
-        const link = element('a'); link.href = url; link.download = 'ledmap.bin'; link.click();
-        setTimeout(() => URL.revokeObjectURL(url),1000);
-    }
-    async function copy() {
-        const text = JSON.stringify({version:1,count,...draft.map()},null,2);
-        try { await navigator.clipboard.writeText(text); notice('map_copied'); }
-        catch (_) {
-            const target = input('json'); target.hidden = false; target.value = text; target.focus(); target.select();
-            if (document.execCommand?.('copy')) notice('map_copied'); else notice('map_copy_manual');
-        }
-    }
     function startIdentify() {
         output('identify-bar').hidden = false;
         output('identify').textContent = lang('map_identify_pending');
@@ -404,7 +444,8 @@ function openLedMap() {
             if ((changed() || draft.points.some(Boolean)) && !LedMap.same(LedMap.encode(draft.map()),LedMap.encode(candidate)) && !confirm(lang('map_replace_question'))) return;
             draft.applyGenerate(candidate); preview = null; notice(''); render();
         },
-        import:() => input('import').click(), export:exportBinary, copy,
+        import:() => input('import').click(),
+        export:() => download_file('ledmap.json', LedMap.toJson(draft.map())),
     };
     root.addEventListener('click', event => {
         const button = event.target.closest('button');
@@ -453,11 +494,17 @@ function openLedMap() {
     },{signal});
     input('import').addEventListener('change', () => {
         const file = input('import').files[0]; input('import').value = '';
-        if (!file) return;
+        if (!file || !draft || !count) return;
         run(async () => {
-            if (file.size > LedMap.size(LedMap.max)) throw new Error('map_invalid_length');
-            const imported = LedMap.decode(new Uint8Array(await file.arrayBuffer()));
-            if (imported.points.length !== count) throw new Error('map_import_count');
+            let text, imported;
+            try { text = await file.text(); }
+            catch (_) { notice('map_file_read'); return; }
+            try { imported = LedMap.fromJson(text); }
+            catch (error) {
+                notice(error.message, error.index === undefined ? '' : ' ' + error.index);
+                return;
+            }
+            if (imported.points.length !== count) { notice('map_import_count'); return; }
             if ((changed() || draft.points.some(Boolean)) && !confirm(lang('map_replace_question'))) return;
             draft.applyGenerate(imported);
             preview = null; notice('map_import_ready');
@@ -468,11 +515,15 @@ function openLedMap() {
         event.preventDefault();
         event.returnValue = '';
     }
-    addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-    addEventListener('pagehide', () => {
+    addEventListener('mclighting-session-restored', () => {
+        if (!draft) run(() => read(true));
+    }, {signal});
+    addEventListener('pageshow', event => { if (event.persisted) webSession.check(true); }, {signal});
+    addEventListener('pagehide', event => {
         scan.cancelScan();
         if (identify.touched || scan.started()) navigator.sendBeacon?.('ledidentify/stop');
-        scope.abort();
+        checkpoint();
+        if (!event.persisted) scope.abort();
     },{signal});
     addEventListener('offline', () => {
         scan.cancelScan();
@@ -480,5 +531,5 @@ function openLedMap() {
         showMessage('disconnected');
     },{signal});
     updateOrders();
-    run(read);
+    run(() => read(true));
 }

@@ -30,6 +30,7 @@ static size_t stored_size;
 static led_identify_info_t animator_info = {.device_count = 8, .index = -1};
 static led_identify_result_t animator_result = LED_IDENTIFY_OK;
 static unsigned last_index, last_brightness;
+static uint32_t last_color;
 static int mock_mutex;
 
 void *transport_malloc(size_t size)
@@ -104,13 +105,14 @@ bool led_animator_identify_info(led_identify_info_t *info)
     return animator_info.device_count != 0;
 }
 
-led_identify_result_t led_animator_identify(led_identify_command_t cmd, uint16_t index,
-                                           uint8_t brightness, uint32_t *id)
+led_identify_result_t led_animator_identify_color(led_identify_command_t cmd, uint16_t index,
+                                                 uint8_t brightness, uint32_t color, uint32_t *id)
 {
     ++submissions;
     if (cmd == LED_IDENTIFY_SELECT) {
         last_index = index;
         last_brightness = brightness;
+        last_color = color;
     }
     *id = animator_result == LED_IDENTIFY_BUSY ? 0 : 17;
     return animator_result;
@@ -328,6 +330,8 @@ int main(void)
         "?index=-1&brightness=64", "?index=1.5&brightness=64", "?index=0&brightness=256",
         "?index=999999999999999999&brightness=64", "?index=0&index=1&brightness=64",
         "?index=0&brightness=64&", "?index=0&brightness=64x", "?index=%30&brightness=1",
+        "?index=0&brightness=64&color=000000", "?index=0&brightness=64&color=green",
+        "?index=0&brightness=64&color=00ff00&color=ffffff", "?index=0&brightness=64&color=00FF000",
     };
     for (size_t i = 0; i < sizeof(invalid_select) / sizeof(*invalid_select); ++i) {
         char uri[128];
@@ -338,7 +342,9 @@ int main(void)
     request(HTTP_POST, "/ledidentify/start?x=1", 0, 400);
     assert(submissions == 0);
     request(HTTP_POST, "/ledidentify/select?brightness=64&index=7", 0, 200);
-    assert(has("\"command_id\":17") && last_index == 7 && last_brightness == 64);
+    assert(has("\"command_id\":17") && last_index == 7 && last_brightness == 64 && last_color == 0xffffff);
+    request(HTTP_POST, "/ledidentify/select?color=00FF00&index=7&brightness=64", 0, 200);
+    assert(last_color == 0x00ff00 && last_index == 7 && last_brightness == 64);
     animator_result = LED_IDENTIFY_PENDING;
     request(HTTP_POST, "/ledidentify/start", 0, 504);
     assert(has("\"command_id\":17"));
@@ -352,9 +358,11 @@ int main(void)
     animator_info.pending_id = 17;
     animator_info.index = 7;
     animator_info.brightness = 64;
+    animator_info.color = 0x004000;
     animator_info.output_valid = true;
     request(HTTP_GET, "/ledidentify.json", 0, 200);
     assert(has("\"pending\":true") && has("\"pending_id\":17") && has("\"output_valid\":true"));
+    assert(has("\"color\":\"004000\""));
     puts("PASS HTTP routes, authorization, binary storage, receive deadline and identify transport");
     return 0;
 }

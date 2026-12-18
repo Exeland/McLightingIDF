@@ -53,12 +53,14 @@ public:
     }
 
     bool render(Pixel *pixels, uint16_t count, uint16_t first, uint16_t last,
-                Color color, const void *context)
+                Color color, const void *context, bool *changed = nullptr)
     {
         if (!pixels || !color || first >= last || last > count || !acquire(count)) return false;
         for (uint16_t i = first; i < last; ++i) {
             uint8_t x, y;
-            pixels[i] = frame_.position(i, x, y) ? color(frame_, x, y, context) : Pixel::Black;
+            const Pixel next = frame_.position(i, x, y) ? color(frame_, x, y, context) : Pixel::Black;
+            if (changed && (next.r != pixels[i].r || next.g != pixels[i].g || next.b != pixels[i].b)) *changed = true;
+            pixels[i] = next;
         }
         return true;
     }

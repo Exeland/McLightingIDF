@@ -52,34 +52,32 @@ bool led_animator_applied_control(led_control_t *control);
 
 #define LED_REALTIME_FIELDS (LED_CONTROL_SPEED | LED_CONTROL_BRIGHTNESS | LED_CONTROL_COLOR)
 #define LED_REALTIME_TIMEOUT_MS 500U
-#define LED_DIRECT_PREPARE_MS 15000U
 typedef struct {
     uint32_t accepted, rejected, applied, superseded, timeouts;
     uint32_t last_apply_ticks, max_apply_ticks, frames_ok;
 } led_realtime_stats_t;
 
 enum { DIRECT_SPEED = 1, DIRECT_BRIGHTNESS = 2, DIRECT_RGB = 4, DIRECT_ALL = 7 };
-enum { LED_UDP_MAX = 512, LED_UDP_PORT = 4210, LED_UDP_VERSION = 1 };
+enum { LED_UDP_MAX = 512, LED_UDP_PORT = 4210 };
 typedef struct {
     const char *end_reason;
     uint32_t session_id, last_sequence, duration_ms, last_packet_age_ms, max_packet_gap_ms;
-    uint32_t rx_valid, rx_invalid, rx_sequence_errors, rx_token_errors, rx_ip_errors;
+    uint32_t rx_valid, rx_invalid, rx_sequence_errors;
 } led_udp_session_end_t;
 
 typedef struct {
-    uint32_t received, valid, applied, duplicate, stale, format, auth, timeouts, sequence;
+    uint32_t received, valid, applied, duplicate, stale, format, timeouts, sequence;
     bool active;
+    uint8_t active_version, active_mask;
+    uint32_t source_ip, filter_rejections, foreign_rejections, active_max_gap_ms;
     led_udp_session_end_t last_end;
 } led_udp_stats_t;
-uint32_t led_animator_udp_begin(uint32_t ip, const char token[33]);
-uint32_t led_animator_direct_begin(uint32_t ip, uint32_t stream, const char token[33], unsigned mask);
-void led_animator_udp_receive(uint32_t ip, const char *token, uint32_t session,
-                              uint32_t sequence, const modulation_command_t *mod,
-                              const led_control_t *snapshot);
-bool led_animator_http_submit(uint32_t ip, uint32_t session, uint32_t sequence,
-                              const led_control_t *control, const modulation_command_t *mod);
-bool led_animator_udp_end(uint32_t ip, uint32_t session);
 void led_animator_udp_cancel(void);
+/* IPv4 is stored in network byte order, as returned by recvfrom. */
+void led_animator_direct_policy(bool enabled, bool filtered, uint32_t ip);
+void led_animator_direct_receive(uint32_t ip, const uint8_t id[16], uint32_t sequence,
+                                    const led_control_t *snapshot);
+void led_animator_udp_invalid(void);
 void led_animator_udp_stats(led_udp_stats_t *stats);
 
 uint32_t led_animator_realtime_begin(void);

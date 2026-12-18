@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { encodeAtagV2 } from "../audio/audio_direct_atag.mjs";
+import { encodeAtagV3 } from "../audio/audio_direct_atag.mjs";
 
 function decode(data) {
-    if (data.length < 24 || data.length > 512 || data.readUInt32BE(0) !== 0x4d4c0200) return null;
+    if (data.length < 24 || data.length > 512 || data.readUInt32BE(0) !== 0x4d4c0300) return null;
     const sequence = data.readUInt32LE(4);
     if (!sequence) return null;
     const tags = new Map();
@@ -23,18 +23,18 @@ function decode(data) {
 }
 
 const token = "00112233445566778899aabbccddeeff";
-for (const line of readFileSync(new URL("./vectors.txt", import.meta.url), "utf8").trim().split(/\r?\n/)) {
+for (const line of readFileSync(new URL("./vectors_v3.txt", import.meta.url), "utf8").trim().split(/\r?\n/)) {
     const [name, maskText, hex] = line.split(" ");
     const mask = Number(maskText);
     const packet = Buffer.from(hex, "hex");
     const tags = new Map([[1, [120]], [2, [160]], [3, [255, 128, 0]]]
         .filter(([id]) => mask & (1 << (id - 1))));
-    assert.deepEqual(decode(packet), mask >= 0 ? [0x12345678, token, tags] : null, name);
-    if (name.startsWith("mask_") || name === "full") {
+    assert.deepEqual(decode(packet), mask >= 0 ? [packet.readUInt32LE(4), packet.subarray(8,24).toString("hex"), name === "optional" ? new Map([[3,[0,128,255]]]) : tags] : null, name);
+    if (name.startsWith("snapshot_")) {
         assert.equal(packet.length, 24 + [...tags.values()].reduce((sum, value) => sum + 2 + value.length, 0));
-        const encoded = encodeAtagV2(Buffer.from(token, "hex"), 0x12345678,
+        const encoded = encodeAtagV3(Buffer.from(token, "hex"), 1,
             { speed: 120, brightness: 160, color: { r: 255, g: 128, b: 0 } }, mask);
         assert.equal(Buffer.from(encoded).toString("hex"), hex);
     }
 }
-console.log("ATAG v2 JavaScript vectors PASS");
+console.log("ATAG v3 JavaScript vectors PASS");

@@ -119,6 +119,8 @@ typedef struct settings
     t_settings_leds leds;
     t_settings_ledanim leds_anim;
     t_settings_mqtt mqtt;
+    bool direct_enabled, direct_filtered;
+    char direct_ip[16];
 } t_settings;
 
 /* Schema version targeted by the defaults; the NVS layout keeps its own
@@ -127,6 +129,8 @@ typedef struct settings
 
 extern const t_settings default_set;
 /* Table-driven value validation: INT/BOOL ranges and NUL-terminated strings. */
+bool settings_direct_policy_snapshot(bool *enabled, bool *filtered, uint32_t *ip);
+bool settings_direct_ip_parse(const char *text, uint32_t *ip);
 bool settings_validate(const t_settings *settings);
 
 bool settings_auth_password_matches(const char *password);

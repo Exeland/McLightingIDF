@@ -2,20 +2,30 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "Web: Compress Files",
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/d", "/c", "compress_web_files.bat"],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "ESP8266: Build",
             "type": "shell",
             "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
             "args": [
                 "all",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk"
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4"
                 },
                 "shell": {
                     "executable": "cmd.exe",
@@ -39,15 +49,15 @@
             "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
             "args": [
                 "clean",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk"
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4"
                 },
                 "shell": {
                     "executable": "cmd.exe",
@@ -70,15 +80,15 @@
                 "--exec", "/usr/bin/bash", "--noprofile", "--norc",
                 "${workspaceFolder}\\..\\esp8266\\scripts\\run.sh",
                 "menuconfig",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart"
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk",
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4",
                     "MSYSTEM": "MINGW32",
                     "IDF_TOOLS_PATH": "",
                     "IDF_PYTHON_ENV_PATH": "",
@@ -101,8 +111,8 @@
             "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
             "args": [
                 "flash",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {
@@ -110,7 +120,7 @@
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk"
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4"
                 },
                 "shell": {
                     "executable": "cmd.exe",
@@ -128,8 +138,8 @@
             "command": "${workspaceFolder}\\..\\esp8266\\scripts\\esp8266.cmd",
             "args": [
                 "monitor",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {
@@ -137,7 +147,7 @@
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk"
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4"
                 },
                 "shell": {
                     "executable": "cmd.exe",
@@ -156,8 +166,8 @@
             "args": [
                 "flash",
                 "monitor",
-                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/memory-001a-fix/sdk",
-                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/.scratch/build-esp8266-uart",
+                "IDF_PATH:=$(realpath $(subst \\,/,${workspaceFolder}))/.local/esp8266-sdk-v3.4",
+                "BUILD_DIR_BASE:=$(realpath $(subst \\,/,${workspaceFolder}))/build",
                 "ESPPORT=${input:esp8266Port}"
             ],
             "options": {
@@ -165,7 +175,7 @@
                 "env": {
                     "GIT_CONFIG_COUNT": "1",
                     "GIT_CONFIG_KEY_0": "safe.directory",
-                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.scratch/memory-001a-fix/sdk"
+                    "GIT_CONFIG_VALUE_0": "${workspaceFolder}/.local/esp8266-sdk-v3.4"
                 },
                 "shell": {
                     "executable": "cmd.exe",

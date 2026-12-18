@@ -34,7 +34,7 @@ struct Bank {
     Slot slots[MOD_SLOT_COUNT];
 
     bool update(const modulation_command_t &command, uint64_t now);
-    void sample(uint64_t now, int &speed, int &brightness, int &color) const;
+    void sample(uint64_t now, int &speed, int &brightness, int &color, uint8_t *targets = nullptr) const;
 };
 
 }

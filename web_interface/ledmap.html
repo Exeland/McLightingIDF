@@ -80,15 +80,13 @@
                 </div>
             </details>
             <details class="settings-section"><summary data-text="map_transfer"></summary>
-                <div class="map-panel"><input name="import" type="file" accept=".bin,application/octet-stream" hidden>
+                <div class="map-panel"><input name="import" type="file" accept=".json,application/json" hidden>
                     <button type="button" data-action="import" data-text="map_import"></button>
                     <button type="button" data-action="export" data-text="map_export"></button>
-                    <button type="button" data-action="copy" data-text="map_copy"></button>
-                    <textarea name="json" rows="4" readonly hidden aria-label="JSON"></textarea>
                 </div>
             </details>
         </fieldset>
-        <button type="button" data-action="scan-open" data-needs-map data-text="camera_scan"></button>
+        <button type="button" class="settings-section" data-action="scan-open" data-needs-map data-text="camera_scan"></button>
         <details class="settings-section"><summary data-text="map_manage"></summary>
             <div class="map-panel"><button type="button" data-action="new" data-needs-map data-text="map_new"></button>
                 <button type="button" data-action="read" data-text="map_read"></button>
@@ -106,9 +104,18 @@
                 <button type="button" data-camera-role="capture" data-text="camera_capture" disabled></button>
                 <button type="button" data-camera-role="resume" data-text="camera_resume" hidden></button></div>
             <div class="scan-stage">
-                <canvas data-camera-role="preview" data-title="camera_preview" role="img" width="0" height="0" hidden></canvas>
-                <canvas data-camera-role="scan-image" data-title="camera_preview" role="img" hidden></canvas>
-                <canvas data-camera-role="scan-markers" aria-hidden="true" hidden></canvas>
+                <div class="scan-zoom" data-camera-role="zoom" hidden>
+                    <button type="button" data-camera-role="zoom-out" data-title="camera_zoom_out">−</button>
+                    <input type="range" data-camera-role="zoom-range" data-title="camera_zoom" step="any" disabled>
+                    <button type="button" data-camera-role="zoom-in" data-title="camera_zoom_in">+</button>
+                    <output data-camera-role="zoom-value"></output>
+                    <button type="button" data-camera-role="zoom-reset" data-title="camera_zoom_reset" hidden>1×</button>
+                </div>
+                <div class="scan-frame">
+                    <canvas data-camera-role="preview" data-title="camera_preview" role="img" width="0" height="0" hidden></canvas>
+                    <canvas data-camera-role="scan-image" data-title="camera_preview" role="img" hidden></canvas>
+                    <canvas data-camera-role="scan-markers" aria-hidden="true" hidden></canvas>
+                </div>
             </div>
             <div class="scan-buttons">
                 <button type="button" data-camera-role="scan-start" data-text="camera_scan_start"></button>
@@ -134,29 +141,26 @@
                     <label><span data-text="camera_url"></span><input data-camera-role="url" type="url" autocomplete="off"></label>
                     <label hidden><span data-text="camera_device"></span><select data-camera-role="device"></select></label>
                     <label hidden><span data-text="camera_resolution"></span><select data-camera-role="resolution"></select></label>
+                    <label><span data-text="camera_scan_nx"></span><input data-camera-role="scan-nx" type="number" min="16" max="128" value="60" required></label>
                     <button type="button" data-camera-role="connect"></button>
                     <output data-camera-role="metrics"></output>
                 </div>
-            </details>
-            <details class="settings-section"><summary data-text="camera_scan_settings"></summary>
-                <fieldset data-camera-role="scan-settings" class="map-panel">
-                    <label><span data-text="camera_scan_nx"></span><input data-camera-role="scan-nx" type="number" min="16" max="128" value="60" required></label>
-                    <label><span data-text="camera_scan_delay"></span><input data-camera-role="scan-delay" type="number" min="100" max="2000" value="400" required></label>
-                    <label><span data-text="camera_scan_threshold"></span><input data-camera-role="scan-threshold" type="number" min="1" max="255" value="20" required></label>
-                    <label><span data-text="camera_scan_algorithm"></span><select data-camera-role="scan-algorithm">
-                        <option value="global" data-text="camera_scan_global"></option>
-                        <option value="ambiguity" data-text="camera_scan_ambiguity"></option>
-                    </select></label>
-                </fieldset>
             </details>
             <details class="settings-section" data-camera-role="diagnostics"><summary data-text="camera_scan_diagnostics"></summary>
                 <div class="map-panel scan-diagnostics">
                     <label><span data-text="camera_scan_physical"></span><input data-camera-role="diag-index" type="number" min="0" max="127" value="0" required></label>
                     <button type="button" data-camera-role="diag-start" data-text="camera_scan_measure"></button>
+                    <output data-camera-role="diag-config"></output>
+                    <output data-camera-role="diag-selection"></output>
+                    <output data-camera-role="diag-color"></output>
+                    <output data-camera-role="diag-passes"></output>
                     <output data-camera-role="diag-values"></output>
+                    <button type="button" data-camera-role="diag-download" data-text="camera_scan_diag_download" disabled></button>
                     <figure hidden><figcaption data-text="camera_scan_background"></figcaption><canvas data-camera-role="diag-background"></canvas></figure>
                     <figure hidden><figcaption data-text="camera_scan_current"></figcaption><canvas data-camera-role="diag-current"></canvas></figure>
-                    <figure hidden><figcaption data-text="camera_scan_delta"></figcaption><canvas data-camera-role="diag-delta"></canvas></figure>
+                    <figure hidden><figcaption data-text="camera_registration_aligned"></figcaption><canvas data-camera-role="diag-aligned"></canvas></figure>
+                    <figure hidden><figcaption data-text="camera_registration_raw_delta"></figcaption><canvas data-camera-role="diag-raw-delta"></canvas></figure>
+                    <figure hidden><figcaption data-text="camera_registration_delta"></figcaption><canvas data-camera-role="diag-delta"></canvas></figure>
                 </div>
             </details>
             <details class="settings-section"><summary data-text="camera_scan_results"></summary>

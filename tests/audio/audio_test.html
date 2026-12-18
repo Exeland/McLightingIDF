@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тест аудиопотока</title>
+<link rel="stylesheet" href="audio_test.css">
+<main>
+<h1>Тест аудиопотока</h1>
+<form>
+<label>Транспорт
+<select id="transport"><option value="mock">Mock WebSocket</option>
+<option value="android">Android appassets</option></select></label>
+<label>Адрес WebSocket <input id="address" placeholder="Локальный имитатор"></label>
+<label>Частоты и амплитуды имитатора <input id="tones" value="1000:0.5" placeholder="100:0.2,1000:0.5"></label>
+<label>Сценарий имитатора
+<select id="fault">
+<option value="">Обычный поток</option><option value="gap">Пропуск</option>
+<option value="disconnect">Разрыв</option><option value="session">Смена сеанса</option>
+<option value="size">Неверный размер</option><option value="version">Неверная версия</option>
+<option value="duplicate">Повтор</option><option value="reorder">Нарушение порядка</option>
+</select></label>
+<div><button>Подключить</button> <button type="button" id="stop">Отключить</button></div>
+</form>
+<p id="error" role="alert"></p>
+<pre id="stats"></pre>
+<fieldset id="modulation">
+<legend>Предпросмотр модуляции</legend>
+<div class="mod-grid">
+<label><span><input id="modBrightness" type="checkbox" checked> Яркость</span></label>
+<label><span><input id="modSpeed" type="checkbox" checked> Скорость</span></label>
+<label><span><input id="modColor" type="checkbox" checked> Цвет</span></label>
+<label>Чувствительность <input id="modSensitivity" type="number" min="0" max="20" step="0.1" value="1"></label>
+<label>Сглаживание, мс <input id="modSmooth" type="number" min="0" max="5000" value="200"></label>
+<label>Мин. яркость <input id="modMinBrightness" type="number" min="0" max="255" value="0"></label>
+<label>Макс. яркость <input id="modMaxBrightness" type="number" min="0" max="255" value="255"></label>
+<label>Мин. скорость <input id="modMinSpeed" type="number" min="0" max="255" value="0"></label>
+<label>Макс. скорость <input id="modMaxSpeed" type="number" min="0" max="255" value="255"></label>
+</div>
+<p id="modError" role="alert"></p>
+<output id="modOutput"></output> <span id="modSwatch" aria-hidden="true"></span>
+</fieldset>
+<h2>Осциллограмма</h2><canvas id="wave" width="800" height="160" aria-label="Осциллограмма"></canvas>
+<h2>Спектр FFT · 0–24 кГц · −100…0 dBFS</h2><canvas id="spectrum" width="800" height="160" aria-label="Спектр FFT"></canvas>
+<!-- LOCAL-LAB-START -->
+<fieldset id="localLab">
+<legend>Локальные генераторы MODULATION v1</legend>
+<div class="mod-grid">
+<label>Синтетический сигнал <select id="labScenario"></select></label>
+<label>WAV <input id="labWav" type="file" accept=".wav,audio/wav"></label>
+<label>Задержка в одну сторону, мс <input id="labDelay" type="number" min="0" max="2000" value="0"></label>
+<label>Пропуск каждой N-й команды <input id="labDrop" type="number" min="0" value="0"></label>
+<label>Потеря каждого N-го ответа <input id="labLost" type="number" min="0" value="0"></label>
+<label>Транспорт графика <select id="labTransport"><option>HTTP</option><option>Direct UDP ATAG v3</option></select></label>
+<label>Частота <select id="labHz"><option>10</option><option>25</option><option>50</option></select> Гц</label>
+<label>Дублировать каждый N-й UDP-пакет <input id="labDuplicate" type="number" min="0" value="0"></label>
+<label>Задержать каждый N-й UDP-пакет на два периода <input id="labReorder" type="number" min="0" value="0"></label>
+</div>
+<details><summary>Параметры алгоритма</summary><div id="labOptions" class="mod-grid"></div></details>
+<button id="labRun" type="button">Запустить</button>
+<button id="labStop" type="button" disabled>Остановить</button>
+<p id="labStatus" role="status"></p>
+<pre id="labComparison"></pre>
+<p id="labLocalLegend">Сплошная линия — локальный генератор, пунктир — AUDIO-003C. Вертикальные метки — музыкальные акценты.</p>
+<p id="labDirectLegend" hidden>Сплошная линия — Direct UDP, пунктир — Direct HTTP. Оба транспорта моделируются локально.</p>
+<div id="labPlots"></div>
+<h3>Слоты и счётчики</h3><pre id="labSlots"></pre>
+<h3 id="labLogTitle">Журнал команд</h3><pre id="labLog" tabindex="0"></pre>
+</fieldset>
+<!-- LOCAL-LAB-END -->
+</main>
+<script type="module" src="audio_test.mjs"></script>
+<script type="module" src="audio_local_lab.mjs"></script>
+</html>
+

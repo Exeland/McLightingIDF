@@ -3,6 +3,11 @@
     "VsCodeTaskButtons.showCounter": false,
     "VsCodeTaskButtons.tasks": [
         {
+            "label": "$(package) Compress Web",
+            "task": "Web: Compress Files",
+            "alignment": "left"
+        },
+        {
             "label": "$(tools) ESP8266 Build",
             "task": "ESP8266: Build",
             "alignment": "left"

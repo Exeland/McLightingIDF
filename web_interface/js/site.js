@@ -1,10 +1,14 @@
 /* Shared transport and page helpers. Keep all routes relative to the WEB root. */
 'use strict';
-
 {
     const tokens = navigator.userAgent.split(/\s+/);
-    document.documentElement.classList.toggle('app-mode', tokens.includes('McLightingApp/1'));
+    const isApp = tokens.includes('McLightingApp/1');
+    const classes = document.documentElement.classList;
+    classes.toggle('app-mode', isApp);
+    classes.toggle('native-logout', isApp && tokens.includes('McLightingNativeLogout/1'));
+    classes.toggle('native-status', isApp && tokens.includes('McLightingNativeStatus/1'));
 }
+
 let langJson = {};
 // Inline brand icon avoids adding a resource route to the embedded HTTP server.
 const brandIcon = document.createElement('link');
@@ -26,7 +30,27 @@ function showMessage(state, message) {
     el.dataset.state = state;
     el.textContent = message || lang(state);
 }
-function apiRequest(path, {method = 'GET', timeout = 8000, body = null, responseType = '', headers = {}, signal} = {}) {
+const reportWebStatus = (() => {
+    if (!document.documentElement.classList.contains('native-status')) return () => {};
+    let token, last;
+    function send(result) {
+        try { window.McLightingConnection.postMessage(token + '|' + result); }
+        catch (_) { /* Native reporting must not change request handling. */ }
+    }
+    window.addEventListener('mclighting-native-status-ready', () => {
+        if (token) return;
+        const value = window.McLightingConnectionToken;
+        if (typeof value !== 'string' || !value || value.includes('|')) return;
+        token = value;
+        if (last) send(last);
+    });
+    return (outcome, code) => {
+        last = outcome + '|' + (code >= 100 && code <= 599 ? code : '');
+        if (token) send(last);
+    };
+})();
+
+function apiRequest(path, {method = 'GET', timeout = 8000, body = null, responseType = '', headers = {}, signal, command} = {}) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open(method, path, true);
@@ -39,11 +63,29 @@ function apiRequest(path, {method = 'GET', timeout = 8000, body = null, response
         xhr.onloadend = () => signal?.removeEventListener('abort', abort);
         xhr.onload = () => {
             const response = responseType ? xhr.response : xhr.responseText;
-            if (xhr.status >= 200 && xhr.status < 300) resolve(response);
-            else reject(Object.assign(new Error('HTTP ' + xhr.status), {status:xhr.status, response}));
+            if (xhr.status >= 200 && xhr.status < 300) {
+                reportWebStatus(command && response.trim() !== 'OK' ? 'COMMAND_FAILED' : 'OK', xhr.status);
+                resolve(response);
+            } else {
+                const outcome = xhr.status === 404 && method === 'POST' && command?.startsWith('pswd ')
+                    ? 'AUTH_FAILED' : xhr.status >= 500 ? 'DEVICE_ERROR' : 'HTTP_ERROR';
+                const protectedMap = document.body?.dataset.page === 'ledmap';
+                reportWebStatus(protectedMap && outcome === 'AUTH_FAILED' ? 'HTTP_ERROR' : outcome,
+                    protectedMap && [401,403,404].includes(xhr.status) ? undefined : xhr.status);
+                if (!command && path !== 'info.json' && [401,403].includes(xhr.status)) webSession.check(true);
+                reject(Object.assign(new Error('HTTP ' + xhr.status), {status:xhr.status, response}));
+            }
         };
-        xhr.onerror = xhr.ontimeout = xhr.onabort = () => reject(new Error(lang('request_failed')));
-        xhr.send(body);
+        xhr.onerror = xhr.ontimeout = () => {
+            reportWebStatus(document.body?.dataset.page === 'ledmap' ? 'HTTP_ERROR' : 'TRANSPORT');
+            reject(new Error(lang('request_failed')));
+        };
+        xhr.onabort = () => reject(new Error(lang('request_failed')));
+        try { xhr.send(body); }
+        catch (error) {
+            reportWebStatus(document.body?.dataset.page === 'ledmap' ? 'HTTP_ERROR' : 'TRANSPORT');
+            reject(error);
+        }
     });
 }
 async function apiGetJson(path) {
@@ -55,10 +97,95 @@ function commandUrl(command) {
     return 'run?cmd=' + encodeURIComponent(command);
 }
 async function apiCommand(command, method = 'GET') {
-    const answer = await apiRequest(commandUrl(command), {method});
+    const answer = await apiRequest(commandUrl(command), {method, command});
     if (answer.trim() !== 'OK') throw new Error(lang('command_failed'));
 }
 function redirect(url) { window.location.href = url; }
+
+const webSession = (() => {
+    // The controller expires the IP lease after five minutes without a protected request.
+    const interval = 60000;
+    let enabled = false, activeWork = () => false, lastInput = 0, lastProbe = 0, pending, form;
+    let needsLogin = false, connectionLost = false, watching = () => false;
+    const active = () => enabled && !document.hidden &&
+        (Date.now() - lastInput < interval || activeWork() ||
+            (watching() && Date.now() - lastInput < 4 * interval));
+
+    function showLogin() {
+        if (!form) {
+            const panel = element('div', undefined, 'web-session-panel');
+            const label = element('label', lang('web_session_password'));
+            const password = element('input');
+            password.type = 'password';
+            password.autocomplete = 'current-password';
+            label.append(password);
+            const submit = element('button', lang('web_session_login'));
+            const status = element('p', lang('web_session_expired'));
+            status.setAttribute('role', 'status');
+            form = element('form');
+            form.append(status, label, submit);
+            panel.append(form);
+            document.body.append(panel);
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                if (sessionBusy) return;
+                sessionBusy = true;
+                submit.disabled = true;
+                try {
+                    await apiCommand('pswd ' + password.value, 'POST');
+                    renewed();
+                    showMessage('connected');
+                } catch (error) {
+                    status.textContent = lang(error.status === 404 ? 'login_failed' : 'request_failed');
+                } finally { password.value = ''; submit.disabled = false; sessionBusy = false; }
+            });
+        }
+        form.parentElement.hidden = false;
+    }
+
+    function renewed() {
+        if (!enabled) return;
+        const recovered = needsLogin || connectionLost;
+        needsLogin = connectionLost = false;
+        if (form) form.parentElement.hidden = true;
+        if (recovered) window.dispatchEvent(new Event('mclighting-session-restored'));
+    }
+
+    function check(force = false) {
+        if (!enabled || document.hidden || pending ||
+            (!force && (!active() || Date.now() - lastProbe < interval))) return pending;
+        lastProbe = Date.now();
+        pending = apiRequest('info.json', {headers:{'Cache-Control':'no-cache'}}).then(renewed, error => {
+            if (!enabled) return;
+            if (error.status === 404 || error.status === 401 || error.status === 403) {
+                needsLogin = true;
+                showLogin();
+            } else connectionLost = true;
+        }).finally(() => { pending = undefined; });
+        return pending;
+    }
+
+    function start() {
+        if (enabled || document.body.classList.contains('login-page')) return;
+        enabled = true;
+        lastInput = lastProbe = Date.now();
+        const input = event => {
+            if (!event.isTrusted) return;
+            lastInput = Date.now();
+            check();
+        };
+        for (const type of ['pointerdown','keydown','input','wheel','touchmove'])
+            document.addEventListener(type, input, {capture:true, passive:true});
+        window.addEventListener('offline', () => { connectionLost = true; });
+        window.addEventListener('online', () => { if (active()) check(true); });
+        setInterval(check, interval);
+    }
+
+    return {start, check, active, background:() => active() && !needsLogin,
+        work:(scan, preview) => { activeWork = scan; watching = preview; },
+        pause:() => { enabled = false; },
+        resume:() => { enabled = true; }};
+})();
 function drawmenu() {
     const root = _('menuList');
     if (!root) return;
@@ -86,6 +213,7 @@ async function loadLang() {
         for (const el of document.querySelectorAll('[data-translate]')) el.textContent = lang(el.dataset.translate);
         if (_('lgpsw')) _('lgpsw').placeholder = lang('password');
         drawmenu();
+        webSession.start();
         if (typeof load === 'function' && await load() === false) return;
         showMessage('connected');
     } catch (_) {
@@ -114,8 +242,9 @@ async function login() {
 async function logout() {
     if (sessionBusy) return;
     sessionBusy = true;
+    webSession.pause();
     try { await apiCommand('logout', 'POST'); redirect('login.html'); }
-    catch (_) { showMessage('disconnected', lang('logout_failed')); }
+    catch (_) { webSession.resume(); showMessage('disconnected', lang('logout_failed')); }
     finally { sessionBusy = false; }
 }
 function download_file(name, data) {

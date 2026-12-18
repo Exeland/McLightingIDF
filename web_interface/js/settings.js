@@ -282,7 +282,7 @@ function startPolling() {
     const interval = Math.min(...active.map(section => section.meta.poll));
     async function schedule() {
         const revision = generation;
-        if (!settingsBusy && !document.hidden && !pollInFlight) {
+        if (!settingsBusy && webSession.background() && !pollInFlight) {
             pollInFlight = true;
             try {
                 for (const section of active) {

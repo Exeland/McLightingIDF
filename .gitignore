@@ -12,3 +12,5 @@ __pycache__/
 /tests/mqtt_control/broker.local.json
 /tests/mqtt_control/broker.json
 /tests/mqtt_control/broker.example copy.json
+/.local/
+/build-diagnostics/

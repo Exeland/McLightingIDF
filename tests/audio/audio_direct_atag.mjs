@@ -1,6 +1,6 @@
-export function encodeAtagV2(token, sequence, { speed, brightness, color }, mask = 7) {
-  if (!(token instanceof Uint8Array) || token.length !== 16)
-    throw new RangeError('ATAG token must contain 16 bytes');
+export function encodeAtagV3(streamId, sequence, { speed, brightness, color }, mask = 7) {
+  if (!(streamId instanceof Uint8Array) || streamId.length !== 16)
+    throw new RangeError('ATAG stream ID must contain 16 bytes');
   if (!Number.isInteger(sequence) || sequence < 1 || sequence > 0xffffffff)
     throw new RangeError('ATAG sequence');
   if (!Number.isInteger(mask) || mask < 0 || mask > 7)
@@ -13,9 +13,9 @@ export function encodeAtagV2(token, sequence, { speed, brightness, color }, mask
     throw new RangeError('ATAG channel value');
 
   const packet = new Uint8Array(24 + tags.length);
-  packet.set([0x4d, 0x4c, 2, 0]);
+  packet.set([0x4d, 0x4c, 3, 0]);
   new DataView(packet.buffer).setUint32(4, sequence, true);
-  packet.set(token, 8);
+  packet.set(streamId, 8);
   packet.set(tags, 24);
   return packet;
 }

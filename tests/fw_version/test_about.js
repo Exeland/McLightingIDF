@@ -25,7 +25,7 @@ async function check(locale, status, response) {
     };
     const requests = [];
     const document = {
-        documentElement: {},
+        documentElement: {classList: {toggle() {}, contains() { return false; }}},
         createElement: tagName => ({tagName}),
         head: {appendChild(element) { assert.equal(element.tagName, 'link'); }},
         getElementById: id => elements[id],
@@ -43,7 +43,7 @@ async function check(locale, status, response) {
             this.onload();
         }
     }
-    const context = vm.createContext({document, XMLHttpRequest});
+    const context = vm.createContext({document, XMLHttpRequest, navigator: {userAgent: ''}});
     await vm.runInContext(`${site}\n${script}\nloadLang()`, context);
     assert.deepEqual(requests, ['lang/default.lang', 'info.json']);
     assert.equal(document.documentElement.lang, locale);

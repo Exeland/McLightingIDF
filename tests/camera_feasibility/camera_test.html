@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED-MAP-005A · чтение пикселей камеры</title>
+<style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #FAF8F5; color: #0d3b46; }
+    h1 { font-size: 18px; } h2 { font-size: 15px; }
+    fieldset { max-width: 640px; margin-bottom: 12px; }
+    label { display: block; margin: 4px 0; }
+    input { width: 100%; box-sizing: border-box; padding: 4px; }
+    table { border-collapse: collapse; width: 100%; max-width: 980px; font-size: 13px; }
+    td, th { border: 1px solid #ccc; padding: 4px 6px; text-align: left; vertical-align: top; }
+    th { background: #eee; }
+    .PASS { color: #0a7d43; font-weight: 600; } .FAIL { color: #b3261e; font-weight: 600; }
+    .SKIP, .TIMEOUT, .INFO { color: #8a6d3b; font-weight: 600; }
+    #verdict { max-width: 980px; padding: 8px; border: 2px solid #0d3b46; font-weight: 600; white-space: pre-wrap; }
+    pre { max-width: 980px; overflow-x: auto; background: #f0ede8; padding: 8px; font-size: 12px; }
+    img { max-width: 320px; max-height: 240px; border: 1px solid #999; background: #222; display: inline-block; margin: 4px 8px 4px 0; }
+    canvas { border: 1px solid #999; }
+    button { padding: 6px 16px; }
+</style>
+</head>
+<body>
+<h1>LED-MAP-005A — проверка чтения пикселей IP-камеры из браузера</h1>
+<p>Origin страницы: <b id="originInfo"></b> · User agent: <span id="uaInfo"></span></p>
+<fieldset>
+    <legend>Параметры камеры</legend>
+    <label>Базовый URL <input id="base"></label>
+    <label>Путь одиночного кадра <input id="snap"></label>
+    <label>Путь потока (MJPEG) <input id="stream"></label>
+    <label>Кадров в серии <input id="n" type="number" min="2" max="30"></label>
+    <label>Таймаут, с <input id="t" type="number" min="1" max="30"></label>
+</fieldset>
+<button id="runBtn">Запустить проверки</button> <span id="phase"></span>
+<table id="tbl"><thead><tr><th>Проверка</th><th>Результат</th><th>Детали</th></tr></thead><tbody></tbody></table>
+<h2>Вердикт</h2><div id="verdict">—</div>
+<h2>Визуальный контроль</h2>
+<img id="imgPlain" alt="обычный img"><img id="imgCors" alt="crossorigin=anonymous" crossorigin="anonymous"><img id="imgStream" alt="MJPEG">
+<canvas id="cvShow" width="160" height="120"></canvas>
+<pre id="jsonOut"></pre>
+<script>
+'use strict';
+(() => {
+    const $ = id => document.getElementById(id);
+    const params = new URLSearchParams(location.search);
+    const cfg = {
+        base: params.get('base') || 'http://10.72.78.13:4444',
+        snap: params.get('snap') || '/video/snapshot',
+        stream: params.get('stream') || '/video/mjpeg',
+        n: Math.min(30, Math.max(2, Number(params.get('n')) || 6)),
+        timeoutMs: Math.min(60000, Math.max(1000, (Number(params.get('t')) || 20) * 1000)),
+    };
+    $('base').value = cfg.base; $('snap').value = cfg.snap; $('stream').value = cfg.stream;
+    $('n').value = cfg.n; $('t').value = cfg.timeoutMs / 1000;
+    $('originInfo').textContent = location.origin === 'null' ? 'file:// (origin null)' : location.origin;
+    $('uaInfo').textContent = navigator.userAgent;
+
+    /* Машиночитаемый протокол: window.__RESULTS забирает раннер через CDP. */
+    const RESULTS = {
+        startedAt: null, finishedAt: null, durationMs: null,
+        pageOrigin: location.origin === 'null' ? 'file://null' : location.origin,
+        userAgent: navigator.userAgent, camera: null, tests: {}, verdict: null,
+    };
+    window.__RESULTS = RESULTS;
+    const done = new Promise(resolve => { window.__resolveDone = resolve; });
+
+    const timeout = (ms, label) => new Promise((_, rej) =>
+        setTimeout(() => rej(Object.assign(new Error(label || 'timeout'), { timedOut: true })), ms));
+    const fresh = () => {
+        const u = new URL($('base').value.trim() + $('snap').value.trim());
+        u.searchParams.set('cb', Date.now() + '-' + Math.random().toString(36).slice(2));
+        return u.toString();
+    };
+    const streamURL = () => $('base').value.trim() + $('stream').value.trim();
+
+    function render(name, res) {
+        RESULTS.tests[name] = res;
+        const tr = document.createElement('tr');
+        const title = { T1_DISPLAY: 'T1 Отображение кадра (img → snapshot)',
+            T2_FETCH_SNAPSHOT: 'T2 Одиночный JPEG через fetch',
+            T3_SERIES: 'T3 Серия кадров (частота/свежесть)',
+            T4_MJPEG_DISPLAY: 'T4 Отображение потока MJPEG',
+            T5_PIXELS_VIA_FETCH: 'T5 Пиксели: fetch → blob → canvas → getImageData',
+            T6_PIXELS_VIA_IMG_CORS: 'T6 Пиксели: img crossorigin=anonymous → getImageData',
+            T7_FETCH_STREAM: 'T7 fetch потока: заголовки ответа' }[name] || name;
+        tr.innerHTML = '<td>' + title + '</td><td class="' + res.status + '"></td><td></td>';
+        tr.children[1].textContent = res.status;
+        const detail = Object.assign({}, res);
+        delete detail.status;
+        tr.children[2].textContent = JSON.stringify(detail);
+        $('tbl').tBodies[0].append(tr);
+    }
+    async function step(name, fn) {
+        $('phase').textContent = 'выполняется ' + name;
+        let res;
+        const t0 = performance.now();
+        try { res = await fn(); }
+        catch (e) {
+            res = { status: e.timedOut ? 'TIMEOUT' : 'FAIL', error: e.name + ': ' + e.message, ms: Math.round(performance.now() - t0) };
+        }
+        if (res.ms === undefined) res.ms = Math.round(performance.now() - t0);
+        render(name, res);
+        return res;
+    }
+    const loadImage = (img, src, ms) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Object.assign(new Error('img load timeout'), { timedOut: true })), ms);
+        img.onload = () => { clearTimeout(timer); resolve(); };
+        img.onerror = () => { clearTimeout(timer); reject(new Error('img load error (сеть/CORS)')); };
+        img.src = src;
+    });
+
+    function drawAndRead(source, w, h) {      /* каждый тест получает свежую канву: испорченная необратима */
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(source, 0, 0);
+        const data = ctx.getImageData(0, 0, 1, 1).data;
+        $('cvShow').width = w; $('cvShow').height = h;
+        $('cvShow').getContext('2d').drawImage(source, 0, 0);
+        return [data[0], data[1], data[2], data[3]];
+    }
+    const isSecurity = e => e.name === 'SecurityError' || /tainted|cross-origin/i.test(e.message);
+
+    async function t1() {
+        const t0 = performance.now();
+        await loadImage($('imgPlain'), fresh(), cfg.timeoutMs);
+        return { status: 'PASS', ms: Math.round(performance.now() - t0),
+                 width: $('imgPlain').naturalWidth, height: $('imgPlain').naturalHeight };
+    }
+    async function t2() {
+        const t0 = performance.now();
+        const resp = await fetch(fresh(), { cache: 'no-store', signal: AbortSignal.timeout(cfg.timeoutMs) });
+        const headers = {}; resp.headers.forEach((v, k) => headers[k] = v);
+        const blob = await resp.blob();
+        const bmp = await createImageBitmap(blob);
+        return { status: resp.ok ? 'PASS' : 'FAIL', httpStatus: resp.status, ok: resp.ok,
+                 contentType: resp.headers.get('content-type'), bytes: blob.size,
+                 width: bmp.width, height: bmp.height, exposedHeaders: headers };
+    }
+    async function t3() {
+        const sizes = [], times = [];
+        let first = null, identical = 0;
+        const wall0 = performance.now();
+        for (let i = 0; i < cfg.n; i++) {
+            const t0 = performance.now();
+            const buf = await (await fetch(fresh(), { cache: 'no-store', signal: AbortSignal.timeout(cfg.timeoutMs) })).arrayBuffer();
+            times.push(Math.round(performance.now() - t0));
+            sizes.push(buf.byteLength);
+            const bytes = new Uint8Array(buf);
+            if (first === null) first = bytes;
+            else if (bytes.length === first.length && bytes.every((b, j) => b === first[j])) identical++;
+        }
+        const wall = performance.now() - wall0;
+        return { status: 'PASS', frames: cfg.n, msPerFrame: times, bytesPerFrame: sizes,
+                 identicalToFirst: identical, wallMs: Math.round(wall),
+                 approxRatePerSec: Math.round(cfg.n / wall * 1000 * 10) / 10 };
+    }
+    async function t4() {
+        const t0 = performance.now();
+        try { await loadImage($('imgStream'), streamURL(), Math.min(cfg.timeoutMs, 10000)); }
+        finally { /* поток бесконечен: onload у MJPEG означает первый кадр */ }
+        const res = { status: 'PASS', msToFirstFrame: Math.round(performance.now() - t0),
+                      width: $('imgStream').naturalWidth, height: $('imgStream').naturalHeight };
+        $('imgStream').removeAttribute('src');
+        return res;
+    }
+    async function t5(t2res) {
+        if (!t2res || t2res.status !== 'PASS')
+            return { status: 'SKIP', reason: 'T2 не получил кадр через fetch' };
+        const bmp = await createImageBitmap(await (await fetch(fresh(), { cache: 'no-store', signal: AbortSignal.timeout(cfg.timeoutMs) })).blob());
+        const pixel = drawAndRead(bmp, bmp.width, bmp.height);
+        return { status: 'PASS', pixel: pixel, width: bmp.width, height: bmp.height };
+    }
+    async function t6() {
+        const img = $('imgCors');
+        await loadImage(img, fresh(), cfg.timeoutMs);      /* без ACAO у камеры загрузка самого img падает */
+        const pixel = drawAndRead(img, img.naturalWidth, img.naturalHeight);
+        return { status: 'PASS', pixel: pixel, width: img.naturalWidth, height: img.naturalHeight };
+    }
+    async function t7() {
+        const resp = await fetch(streamURL(), { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        const res = { status: 'INFO', httpStatus: resp.status, contentType: resp.headers.get('content-type') };
+        try { await resp.body.cancel(); } catch (_) { /* поток может оборваться сам */ }
+        return res;
+    }
+
+    function verdictOf(tests) {
+        const t5 = tests.T5_PIXELS_VIA_FETCH, t6 = tests.T6_PIXELS_VIA_IMG_CORS, t1 = tests.T1_DISPLAY;
+        const pixels = t5?.status === 'PASS' || t6?.status === 'PASS';
+        const errors = [t5, t6].filter(r => r && r.status !== 'PASS')
+            .map(r => r.error || r.reason).filter(Boolean).join(' | ');
+        if (pixels) return { pixelsReadable: true, code: 'PIXELS_READABLE',
+            reason: 'Чтение пикселей доступно из origin ' + RESULTS.pageOrigin + (t6?.status === 'PASS' ? ' (канва с crossorigin=anonymous)' : '') };
+        if (t1?.status === 'PASS') return { pixelsReadable: false, code: 'DISPLAY_ONLY',
+            reason: 'Кадр отображается, но чтение пикселей заблокировано. Точная ошибка: ' + errors };
+        if (t1) return { pixelsReadable: false, code: 'NO_FRAMES',
+            reason: 'Кадр не получен из origin ' + RESULTS.pageOrigin + '. ' + (t1.error || '') };
+        return { pixelsReadable: false, code: 'INCOMPLETE', reason: 'Проверка не завершена' };
+    }
+
+    async function runAll() {
+        $('runBtn').disabled = true;
+        $('tbl').tBodies[0].replaceChildren();
+        RESULTS.startedAt = new Date().toISOString();
+        RESULTS.camera = { base: $('base').value.trim(), snap: $('snap').value.trim(), stream: $('stream').value.trim() };
+        const t0 = performance.now();
+        const t2res = await step('T2_FETCH_SNAPSHOT', t2);   /* fetch первым: его ошибка — самая диагностичная */
+        await step('T1_DISPLAY', t1);
+        if (t2res.status === 'PASS') await step('T3_SERIES', t3);
+        await step('T4_MJPEG_DISPLAY', t4);
+        await step('T5_PIXELS_VIA_FETCH', () => t5(t2res));
+        await step('T6_PIXELS_VIA_IMG_CORS', t6);
+        await step('T7_FETCH_STREAM', t7);
+        RESULTS.verdict = verdictOf(RESULTS.tests);
+        RESULTS.durationMs = Math.round(performance.now() - t0);
+        RESULTS.finishedAt = new Date().toISOString();
+        const v = RESULTS.verdict;
+        $('verdict').textContent = v.code + (v.pixelsReadable ? ' · ' : ' · ') + v.reason;
+        $('verdict').style.borderColor = v.pixelsReadable ? '#0a7d43' : '#b3261e';
+        $('jsonOut').textContent = JSON.stringify(RESULTS, null, 2);
+        $('phase').textContent = 'готово за ' + RESULTS.durationMs + ' мс';
+        $('runBtn').disabled = false;
+        window.__resolveDone(RESULTS.verdict);
+        return RESULTS;
+    }
+    $('runBtn').addEventListener('click', () => runAll().catch(e => { $('phase').textContent = 'сбой: ' + e.message; }));
+    if (params.has('autorun')) runAll();
+    window.__runAll = runAll;
+    window.__done = done;
+})();
+</script>
+</body>
+</html>

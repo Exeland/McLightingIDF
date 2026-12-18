@@ -101,16 +101,18 @@ bool Bank::update(const modulation_command_t &command, uint64_t now)
     return true;
 }
 
-void Bank::sample(uint64_t now, int &speed, int &brightness, int &color) const
+void Bank::sample(uint64_t now, int &speed, int &brightness, int &color, uint8_t *targets) const
 {
     // Five scalar channels: speed, brightness, then RGB.
     int32_t base[] = {speed * unit, brightness * unit, (color >> 16 & 255) * unit,
                       (color >> 8 & 255) * unit, (color & 255) * unit};
     int32_t add[5] = {};
+    if (targets) *targets = 0;
     for (const auto &slot : slots) {
         int32_t blend;
         if (!slot.occupied || !weight(slot, now, blend)) continue;
         const auto &spec = slot.spec;
+        if (targets) *targets |= 1U << spec.target;
         const unsigned count = spec.target == MOD_COLOR ? 3 : 1;
         for (unsigned index = 0; index < count; ++index) {
             const unsigned output = spec.target + index;

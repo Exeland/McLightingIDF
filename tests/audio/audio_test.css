@@ -1,0 +1,12 @@
+﻿body { font: 16px system-ui, sans-serif; margin: 1rem; }
+main { max-width: 800px; margin: auto; }
+form { display: grid; gap: .75rem; }
+label { display: grid; gap: .25rem; }
+input, select, button { font: inherit; }
+canvas { display: block; width: 100%; background: #edf2f6; }
+pre { white-space: pre-wrap; }
+#error { color: #a01818; }
+.mod-grid { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); }
+.mod-grid input[type=number] { width: 100%; box-sizing: border-box; }
+#modError { color: #a01818; }
+#modSwatch { display: inline-block; vertical-align: middle; width: 2rem; height: 1.25rem; border: 1px solid #63717a; }

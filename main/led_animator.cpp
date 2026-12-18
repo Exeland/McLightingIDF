@@ -98,16 +98,27 @@ static struct {
     TickType_t last_update;
     TickType_t received_at;
     uint32_t pending_sequence;
-    bool pending, pending_udp, udp_started;
-    uint32_t udp_ip, udp_stream;
+    bool pending, pending_udp;
+    uint32_t udp_ip;
     unsigned direct_fields;
-    char udp_token[33];
+    uint8_t stream_id[16];
     TickType_t udp_opened_at, udp_last_packet_at, udp_max_gap;
-    uint32_t udp_valid, udp_invalid, udp_sequence_errors, udp_token_errors, udp_ip_errors;
+    uint32_t udp_valid, udp_invalid, udp_sequence_errors;
 } realtime;
 static uint32_t realtime_session_sequence;
 static led_realtime_stats_t realtime_stats;
 static led_udp_stats_t udp_stats;
+static struct {
+    bool enabled, filtered;
+    uint32_t ip;
+} direct_policy;
+struct retired_stream_t {
+    uint8_t id[16];
+    TickType_t retired_at;
+};
+static retired_stream_t retired[8], manual_retired;
+static unsigned retired_count;
+static bool manual_retired_valid;
 static animator_modulation::Bank modulation;
 static uint32_t realtime_revision;
 
@@ -159,16 +170,41 @@ static uint32_t elapsed_ms(TickType_t now, TickType_t then)
     return (uint64_t)(TickType_t)(now - then) * 1000 / configTICK_RATE_HZ;
 }
 
+static bool retirement_live(TickType_t now, const retired_stream_t &record)
+{
+    return (TickType_t)(now - record.retired_at) < ms_ticks(60000);
+}
+
+static void retire_direct_locked(TickType_t now, bool manual)
+{
+    unsigned count = 0;
+    for (unsigned i = 0; i < retired_count; ++i) {
+        if (retirement_live(now, retired[i])) retired[count++] = retired[i];
+    }
+    if (count == sizeof(retired) / sizeof(*retired)) {
+        --count;
+        memmove(retired, retired + 1, count * sizeof(*retired));
+    }
+    retired_stream_t &entry = retired[count];
+    memcpy(entry.id, realtime.stream_id, sizeof(entry.id));
+    entry.retired_at = now;
+    retired_count = count + 1;
+    if (manual) {
+        manual_retired = entry;
+        manual_retired_valid = true;
+    }
+}
+
 static void clear_realtime_locked(const char *reason, TickType_t now = xTaskGetTickCount())
 {
+    if (realtime.udp_ip) retire_direct_locked(now, strcmp(reason, "manual_control") == 0);
     if (realtime.udp_ip) {
         udp_stats.last_end = {
             reason, realtime.session, udp_stats.sequence,
             elapsed_ms(now, realtime.udp_opened_at),
-            realtime.udp_started ? elapsed_ms(now, realtime.udp_last_packet_at) : UINT32_MAX,
+            elapsed_ms(now, realtime.udp_last_packet_at),
             elapsed_ms(realtime.udp_max_gap, 0),
-            realtime.udp_valid, realtime.udp_invalid, realtime.udp_sequence_errors,
-            realtime.udp_token_errors, realtime.udp_ip_errors
+            realtime.udp_valid, realtime.udp_invalid, realtime.udp_sequence_errors
         };
     }
     if (realtime.pending) ++realtime_stats.superseded;
@@ -179,11 +215,21 @@ static void clear_realtime_locked(const char *reason, TickType_t now = xTaskGetT
     realtime = {};
 }
 
+static bool realtime_expired_locked(TickType_t now)
+{
+    return realtime.session && (TickType_t)(now - realtime.last_update) >= ms_ticks(LED_REALTIME_TIMEOUT_MS);
+}
+
 static void expire_realtime_locked(TickType_t now)
 {
-    const unsigned timeout = realtime.udp_stream && !realtime.udp_started ?
-        LED_DIRECT_PREPARE_MS : LED_REALTIME_TIMEOUT_MS;
-    if (realtime.session && (TickType_t)(now - realtime.last_update) >= ms_ticks(timeout)) {
+    unsigned expired = 0;
+    while (expired < retired_count && !retirement_live(now, retired[expired])) ++expired;
+    if (expired) {
+        retired_count -= expired;
+        memmove(retired, retired + expired, retired_count * sizeof(*retired));
+    }
+    if (manual_retired_valid && !retirement_live(now, manual_retired)) manual_retired_valid = false;
+    if (realtime_expired_locked(now)) {
         ++realtime_stats.timeouts;
         if (realtime.udp_ip) ++udp_stats.timeouts;
         clear_realtime_locked("watchdog", now);
@@ -327,48 +373,20 @@ static bool realtime_ready_locked()
         identify_info.mode == LED_IDENTIFY_NORMAL;
 }
 
-static uint32_t begin_realtime(uint32_t ip, const char *token, unsigned direct_fields, uint32_t stream)
+uint32_t led_animator_realtime_begin(void)
 {
     taskENTER_CRITICAL();
     const TickType_t now = xTaskGetTickCount();
     expire_realtime_locked(now);
     uint32_t session = 0;
     if (!realtime.session && realtime_ready_locked()) {
-        /* Keep tokens representable as positive JSON integers in the scanner. */
         realtime_session_sequence = realtime_session_sequence % INT32_MAX + 1;
         session = realtime.session = realtime_session_sequence;
-        realtime.udp_ip = ip;
-        realtime.direct_fields = direct_fields;
-        realtime.udp_stream = direct_fields ? (stream ? stream : session) : 0;
-        if (ip) {
-            memcpy(realtime.udp_token, token, sizeof(realtime.udp_token));
-            udp_stats.sequence = 0;
-            realtime.udp_opened_at = now;
-        }
         realtime.last_update = now;
         ++realtime_stats.accepted;
     }
     taskEXIT_CRITICAL();
     return session;
-}
-
-uint32_t led_animator_realtime_begin(void)
-{
-    return begin_realtime(0, nullptr, false, 0);
-}
-
-uint32_t led_animator_udp_begin(uint32_t ip, const char token[33])
-{
-    return ip ? begin_realtime(ip, token, false, 0) : 0;
-}
-
-uint32_t led_animator_direct_begin(uint32_t ip, uint32_t stream, const char token[33], unsigned mask)
-{
-    if (!ip || !mask || (mask & ~DIRECT_ALL)) return 0;
-    const unsigned fields = ((mask & DIRECT_SPEED) ? LED_CONTROL_SPEED : 0) |
-        ((mask & DIRECT_BRIGHTNESS) ? LED_CONTROL_BRIGHTNESS : 0) |
-        ((mask & DIRECT_RGB) ? LED_CONTROL_COLOR : 0);
-    return begin_realtime(ip, token, fields, stream);
 }
 
 bool led_animator_realtime_update(uint32_t session, uint32_t sequence, const led_control_t *control)
@@ -399,7 +417,7 @@ static void submit_realtime_locked(uint32_t sequence, const led_control_t *contr
     ++realtime_stats.accepted;
 }
 
-bool led_animator_http_submit(uint32_t ip, uint32_t session, uint32_t sequence,
+bool led_animator_realtime_submit(uint32_t session, uint32_t sequence,
                                   const led_control_t *control, const modulation_command_t *mod)
 {
     if (!session || !control || (control->fields && !valid_control(control, LED_REALTIME_FIELDS)))
@@ -408,73 +426,117 @@ bool led_animator_http_submit(uint32_t ip, uint32_t session, uint32_t sequence,
     const TickType_t now = xTaskGetTickCount();
     expire_realtime_locked(now);
     const bool ready = realtime_ready_locked() && realtime.session == session &&
-        sequence > realtime.sequence &&
-        (!realtime.udp_ip || (ip == realtime.udp_ip && !realtime.udp_stream && !realtime.udp_started && control->fields == LED_CONTROL_SPEED &&
-                             (!mod || mod->op == MOD_NONE)));
+        sequence > realtime.sequence && !realtime.udp_ip;
     if (ready) submit_realtime_locked(sequence, control, mod, now, false);
     taskEXIT_CRITICAL();
     return ready;
 }
 
-bool led_animator_realtime_submit(uint32_t session, uint32_t sequence,
-                                  const led_control_t *control, const modulation_command_t *mod)
+static void accept_udp_locked(uint32_t sequence, const led_control_t *snapshot,
+                              const modulation_command_t *mod, TickType_t now)
 {
-    return led_animator_http_submit(0, session, sequence, control, mod);
+    submit_realtime_locked(sequence, snapshot, mod, now, true);
+    if (realtime.udp_valid) {
+        const TickType_t gap = now - realtime.udp_last_packet_at;
+        if (gap > realtime.udp_max_gap) realtime.udp_max_gap = gap;
+    }
+    realtime.udp_last_packet_at = now;
+    ++realtime.udp_valid;
+    udp_stats.sequence = sequence;
+    ++udp_stats.valid;
 }
 
-void led_animator_udp_receive(uint32_t ip, const char *token, uint32_t session,
-                              uint32_t sequence, const modulation_command_t *mod,
-                              const led_control_t *snapshot)
+void led_animator_direct_policy(bool enabled, bool filtered, uint32_t ip)
+{
+    taskENTER_CRITICAL();
+    if (realtime.udp_ip && (enabled != direct_policy.enabled || filtered != direct_policy.filtered ||
+        (filtered && ip != direct_policy.ip)))
+        clear_realtime_locked("direct_policy_changed");
+    direct_policy = {enabled, filtered, ip};
+    taskEXIT_CRITICAL();
+}
+
+static bool direct_v3_allowed_locked(uint32_t ip, const uint8_t id[16], uint32_t sequence,
+                                     const led_control_t *snapshot, TickType_t now)
+{
+    if (!snapshot || !id || !ip || !sequence ||
+        (snapshot->fields && !valid_control(snapshot, LED_REALTIME_FIELDS))) {
+        ++udp_stats.format;
+        return false;
+    }
+    if (!direct_policy.enabled || (direct_policy.filtered && ip != direct_policy.ip)) {
+        ++udp_stats.filter_rejections;
+        return false;
+    }
+    if (manual_retired_valid) {
+        manual_retired_valid = retirement_live(now, manual_retired);
+        if (manual_retired_valid && !memcmp(manual_retired.id, id, 16)) {
+            manual_retired.retired_at = now;
+            ++udp_stats.foreign_rejections;
+            return false;
+        }
+    }
+    if (realtime.session && !realtime_expired_locked(now)) {
+        if (!realtime.udp_ip || ip != realtime.udp_ip || memcmp(realtime.stream_id, id, 16)) {
+            ++udp_stats.foreign_rejections;
+            return false;
+        }
+        if (snapshot->fields && snapshot->fields != realtime.direct_fields) {
+            ++udp_stats.format;
+            return false;
+        }
+        if (sequence <= realtime.sequence) {
+            if (sequence == realtime.sequence) ++udp_stats.duplicate;
+            else ++udp_stats.stale;
+            ++realtime.udp_sequence_errors;
+            return false;
+        }
+        return true;
+    }
+    if (!snapshot->fields || !realtime_ready_locked()) {
+        ++udp_stats.format;
+        return false;
+    }
+    for (unsigned i = 0; i < retired_count; ++i) {
+        if (retirement_live(now, retired[i]) && !memcmp(retired[i].id, id, 16)) {
+            ++udp_stats.foreign_rejections;
+            return false;
+        }
+    }
+    if (realtime.udp_ip && !memcmp(realtime.stream_id, id, 16)) {
+        ++udp_stats.foreign_rejections;
+        return false;
+    }
+    expire_realtime_locked(now);
+    realtime_session_sequence = realtime_session_sequence % INT32_MAX + 1;
+    realtime.session = realtime_session_sequence;
+    realtime.udp_ip = ip;
+    realtime.direct_fields = snapshot->fields;
+    realtime.udp_opened_at = now;
+    memcpy(realtime.stream_id, id, 16);
+    ++realtime_stats.accepted;
+    return true;
+}
+
+void led_animator_direct_receive(uint32_t ip, const uint8_t id[16], uint32_t sequence,
+                                    const led_control_t *snapshot)
 {
     taskENTER_CRITICAL();
     const TickType_t now = xTaskGetTickCount();
     ++udp_stats.received;
-    const uint32_t valid_before = udp_stats.valid;
-    if (!token || (snapshot && snapshot->fields && !valid_control(snapshot, LED_REALTIME_FIELDS))) {
-        ++udp_stats.format;
-    } else {
-        unsigned difference = 0;
-        for (size_t i = 0; i < 32; ++i)
-            difference |= token[i] ^ realtime.udp_token[i];
-        if (!realtime.udp_ip || ip != realtime.udp_ip || (snapshot != nullptr) != (realtime.udp_stream != 0) ||
-            (!snapshot && session != realtime.session) ||
-            difference || !realtime_ready_locked()) {
-            ++udp_stats.auth;
-            if (realtime.udp_ip) {
-                if (ip != realtime.udp_ip) ++realtime.udp_ip_errors;
-                else if (difference) ++realtime.udp_token_errors;
-            }
-        } else if (snapshot && (snapshot->fields ? snapshot->fields != realtime.direct_fields :
-                                !realtime.udp_started)) {
-            ++udp_stats.format;
-        } else if (sequence == realtime.sequence) {
-            ++udp_stats.duplicate;
-            ++realtime.udp_sequence_errors;
-        } else if (sequence < realtime.sequence) {
-            ++udp_stats.stale;
-            ++realtime.udp_sequence_errors;
-        } else {
-            // A valid candidate cannot revive a session past its deadline.
-            expire_realtime_locked(now);
-            if (!realtime.session) {
-                ++udp_stats.auth;
-                taskEXIT_CRITICAL();
-                return;
-            }
-            const led_control_t control{};
-            submit_realtime_locked(sequence, snapshot ? snapshot : &control, mod, now, true);
-            if (realtime.udp_started) {
-                const TickType_t gap = now - realtime.udp_last_packet_at;
-                if (gap > realtime.udp_max_gap) realtime.udp_max_gap = gap;
-            }
-            realtime.udp_last_packet_at = now;
-            ++realtime.udp_valid;
-            realtime.udp_started = true;
-            udp_stats.sequence = sequence;
-            ++udp_stats.valid;
-        }
-    }
-    if (realtime.udp_ip && udp_stats.valid == valid_before) ++realtime.udp_invalid;
+    if (direct_v3_allowed_locked(ip, id, sequence, snapshot, now))
+        accept_udp_locked(sequence, snapshot, nullptr, now);
+    else if (realtime.udp_ip)
+        ++realtime.udp_invalid;
+    taskEXIT_CRITICAL();
+}
+
+void led_animator_udp_invalid(void)
+{
+    taskENTER_CRITICAL();
+    ++udp_stats.received;
+    ++udp_stats.format;
+    if (realtime.udp_ip) ++realtime.udp_invalid;
     taskEXIT_CRITICAL();
 }
 
@@ -484,6 +546,12 @@ void led_animator_udp_stats(led_udp_stats_t *stats)
     expire_realtime_locked(xTaskGetTickCount());
     *stats = udp_stats;
     stats->active = realtime.udp_ip != 0;
+    stats->active_version = stats->active ? 3 : 0;
+    stats->source_ip = realtime.udp_ip;
+    stats->active_mask = ((realtime.direct_fields & LED_CONTROL_SPEED) ? DIRECT_SPEED : 0) |
+                         ((realtime.direct_fields & LED_CONTROL_BRIGHTNESS) ? DIRECT_BRIGHTNESS : 0) |
+                         ((realtime.direct_fields & LED_CONTROL_COLOR) ? DIRECT_RGB : 0);
+    stats->active_max_gap_ms = elapsed_ms(realtime.udp_max_gap, 0);
     taskEXIT_CRITICAL();
 }
 
@@ -494,22 +562,17 @@ void led_animator_udp_cancel(void)
     taskEXIT_CRITICAL();
 }
 
-bool led_animator_udp_end(uint32_t ip, uint32_t session)
+bool led_animator_realtime_end(uint32_t session)
 {
     taskENTER_CRITICAL();
     expire_realtime_locked(xTaskGetTickCount());
-    const bool current = session && realtime.session == session && realtime.udp_ip == ip;
+    const bool current = session && !realtime.udp_ip && realtime.session == session;
     if (current) {
         clear_realtime_locked("http_close");
         ++realtime_stats.accepted;
     }
     taskEXIT_CRITICAL();
     return current;
-}
-
-bool led_animator_realtime_end(uint32_t session)
-{
-    return led_animator_udp_end(0, session);
 }
 
 void led_animator_http_realtime_cancel(void)
@@ -968,6 +1031,7 @@ static void led_anim_task(void *arg)
     uint64_t last_mod_sample = 0;
     uint32_t sampled_revision = 0;
     uint32_t sampled_session = 0;
+    uint8_t mod_targets = 0;
     t_settings_ledanim mod_sample = applied;
     animator_modulation::Bank mod_snapshot;
     TickType_t last_attempt = last_change;
@@ -996,6 +1060,7 @@ static void led_anim_task(void *arg)
         t_settings_ledanim next = base;
         merge_control(next, realtime.control);
         const uint32_t session = realtime.session;
+        const unsigned external_fields = realtime.control.fields;
         const uint32_t revision = realtime_revision;
         const uint64_t mod_now = session ? esp_timer_get_time() / 1000 : 0;
         const bool sample_mod = session && (session != sampled_session ||
@@ -1021,13 +1086,14 @@ static void led_anim_task(void *arg)
             }
         }
         if (blocked) {
+            ws2812fx.pauseSpatialTime(0);
             if (command.id) complete_identify(command.id, LED_IDENTIFY_CANCELLED);
             vTaskDelay(1);
             continue;
         }
         if (session) {
             if (sample_mod) {
-                mod_snapshot.sample(mod_now, next.speed, next.brght, next.color);
+                mod_snapshot.sample(mod_now, next.speed, next.brght, next.color, &mod_targets);
                 mod_sample = next;
                 last_mod_sample = mod_now;
                 sampled_revision = revision;
@@ -1049,10 +1115,14 @@ static void led_anim_task(void *arg)
             continue;
         }
         if (!equal_anim(next, applied)) {
-            const bool dynamic = session || (sampled_session && !manual_update);
+            const bool spatial_transition = sampled_session && next.mode == applied.mode && WS2812FX::isSpatialMode(next.mode);
+            const bool dynamic = session || (sampled_session && (!manual_update || spatial_transition));
             apply_anim(next, applied, !restore && !dynamic, dynamic);
             applied = next;
         }
+        ws2812fx.setSpatialExternal(0,
+            session && ((external_fields & LED_CONTROL_SPEED) || (mod_targets & (1U << MOD_SPEED))),
+            session && ((external_fields & LED_CONTROL_COLOR) || (mod_targets & (1U << MOD_COLOR))));
         sampled_session = session;
         if (overlay_update) {
             const TickType_t latency = xTaskGetTickCount() - received_at;
@@ -1092,6 +1162,7 @@ static void led_anim_task(void *arg)
             continue;
         }
         if (identify_info.mode != LED_IDENTIFY_NORMAL || suspended()) {
+            ws2812fx.pauseSpatialTime(0);
             vTaskDelay(1);
             continue;
         }

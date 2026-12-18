@@ -61,7 +61,7 @@ async function refreshValues(callback) {
 }
 function startStatePolling(callback) {
     setInterval(() => {
-        if (document.hidden) return;
+        if (!webSession.background()) return;
         refreshValues(callback).catch(() => showMessage('disconnected', lang('request_failed')));
     }, 3000);
 }

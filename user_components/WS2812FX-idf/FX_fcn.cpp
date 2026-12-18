@@ -108,6 +108,9 @@ void WS2812FX::Segment_runtime::reset() {
   timingSample = 0;
   intervalMs = phaseOffset = 0;
   intervalAnchor = remainingStep = 0;
+  spatialPhase = spatialAnchor = spatialRate = spatialDisplayed = 0;
+  spatialExtent = 256;
+  externalSpeed = externalRgb = spatialDirty = spatialShown = spatialPaused = spatialChanged = false;
 }
 
 void WS2812FX::init(uint16_t countPixels, CRGB* leds, bool skipFirst) {
@@ -157,6 +160,64 @@ void WS2812FX::scheduleStep(segment_runtime &runtime, uint32_t nowUp, uint16_t d
   runtime.remainingStep = full_step;
 }
 
+void WS2812FX::advanceSpatial(segment_runtime &rt, uint32_t nowUp) {
+  const uint32_t delta = nowUp - rt.spatialAnchor;
+  rt.spatialAnchor = nowUp;
+  if (!rt.externalSpeed || rt.spatialPaused) return;
+  const uint32_t modulus = uint32_t(rt.spatialExtent) << 16;
+  rt.spatialPhase = (rt.spatialPhase + uint64_t(delta) * rt.spatialRate) % modulus;
+}
+
+void WS2812FX::updateSpatialRate(segment_runtime &rt, const segment &seg) {
+  const bool line = seg.mode == FX_MODE_SPATIAL_LINE_VERTICAL || seg.mode == FX_MODE_SPATIAL_LINE_HORIZONTAL;
+  const uint32_t maximum = line ? MIN(2U * rt.spatialExtent, 24U) : 128U;
+  const uint32_t minimum = line ? maximum * 8192U : 4U * 65536U;
+  const uint32_t range = maximum * 65536U - minimum;
+  rt.spatialRate = line && rt.spatialExtent == 1 ? 0 :
+      (minimum + (range * seg.speed + 127U) / 255U + 500U) / 1000U;
+}
+
+void WS2812FX::pauseSpatialTime(uint8_t slot) {
+  if (slot >= MAX_NUM_SEGMENTS) return;
+  auto &rt = _segment_runtimes[slot];
+  if (rt.externalSpeed && !rt.spatialPaused) advanceSpatial(rt, millis());
+  rt.spatialPaused = true;
+}
+
+void WS2812FX::setSpatialExternal(uint8_t slot, bool speed, bool rgb) {
+  if (slot >= MAX_NUM_SEGMENTS || !isSpatialMode(_segments[slot].mode)) return;
+  auto &rt = _segment_runtimes[slot];
+  const auto &seg = _segments[slot];
+  const uint32_t nowUp = millis();
+  if (rt.externalRgb != rgb) {
+    rt.externalRgb = rgb;
+    rt.spatialDirty = true;
+  }
+  if (rt.externalSpeed == speed) return;
+  if (speed) {
+    uint32_t fraction = 0;
+    if (rt.spatialShown && rt.scheduled && rt.intervalMs) {
+      const uint64_t elapsed = uint64_t(nowUp - rt.intervalAnchor) * full_step / rt.intervalMs;
+      const uint32_t left = elapsed < rt.remainingStep ? rt.remainingStep - elapsed : 0;
+      fraction = (full_step - left) >> 8;
+    }
+    rt.spatialPhase = ((uint32_t(rt.spatialDisplayed) << 16) + fraction) % (uint32_t(rt.spatialExtent) << 16);
+    rt.spatialAnchor = nowUp;
+    updateSpatialRate(rt, seg);
+    rt.next_time = nowUp;
+  } else {
+    advanceSpatial(rt, nowUp);
+    const uint32_t fractional = rt.spatialPhase & 65535U;
+    rt.step = ((rt.spatialPhase >> 16) + 1U) % rt.spatialExtent;
+    rt.speedTiming = segment_runtime::SpeedTiming::Spatial;
+    scheduleStep(rt, nowUp, speedDelay(rt.speedTiming, seg));
+    rt.remainingStep = (65536U - fractional) << 8;
+    rt.next_time = nowUp + (uint64_t(rt.remainingStep) * rt.intervalMs + full_step - 1) / full_step;
+  }
+  rt.externalSpeed = speed;
+  rt.spatialPaused = false;
+}
+
 bool WS2812FX::service() {
   if (!_length) return true;
   const uint32_t nowUp = millis();
@@ -182,7 +243,8 @@ bool WS2812FX::service() {
       const auto &pending = _segments[j];
       const bool spatial = isSpatialMode(pending.mode);
       runtime.speedTiming = spatial ? segment_runtime::SpeedTiming::Spatial : segment_runtime::SpeedTiming::Fixed;
-      scheduleStep(runtime, nowUp, spatial ? speedDelay(runtime.speedTiming, pending) : FRAMETIME);
+      if (spatial && runtime.externalSpeed) pauseSpatialTime(j);
+      scheduleStep(runtime, nowUp, spatial && !runtime.externalSpeed ? speedDelay(runtime.speedTiming, pending) : FRAMETIME);
     }
     _spatial.endFrame();
     _triggered = false;
@@ -204,9 +266,11 @@ bool WS2812FX::service() {
     _segment_index = i;
 
     frame_timing_begin();
-    effectFrame = true;
+    const bool dynamicSpatial = SEGENV.externalSpeed && isSpatialMode(SEGMENT.mode);
+    if (!dynamicSpatial) effectFrame = true;
     uint16_t delay = FRAMETIME;
     SEGENV.speedTiming = segment_runtime::SpeedTiming::Fixed;
+    if (SEGMENT.getOption(SEG_OPTION_FREEZE) && dynamicSpatial) pauseSpatialTime(i);
     if (!SEGMENT.getOption(SEG_OPTION_FREEZE)) {
       _pixelSegment = true;
       _virtualSegmentLength = SEGMENT.virtualLength();
@@ -215,11 +279,17 @@ bool WS2812FX::service() {
       SEGENV.allocationFailed = false;
       FRAME_TIMING_STAMP(effect_start);
       delay = (this->*_mode[mode])();
+      if (dynamicSpatial && SEGENV.spatialChanged) effectFrame = true;
       SEGENV.repaintStatic = false;
       frame_timing_effect(effect_start);
       if (!SEGENV.allocationFailed && mode != FX_MODE_HALLOWEEN_EYES) ++SEGENV.call;
     }
-    scheduleStep(SEGENV, nowUp, delay);
+    if (SEGENV.externalSpeed && isSpatialMode(SEGMENT.mode)) {
+      const uint32_t deadline = SEGENV.next_time;
+      SEGENV.next_time = !SEGENV.scheduled || !timeReached(nowUp, deadline)
+          ? nowUp + FRAMETIME : deadline + ((nowUp - deadline) / FRAMETIME + 1U) * FRAMETIME;
+      SEGENV.scheduled = true;
+    } else scheduleStep(SEGENV, nowUp, delay);
   }
   // An extra transfer must leave the minimum show window clear for a due step.
   bool repaint = false;
@@ -227,13 +297,23 @@ bool WS2812FX::service() {
     for (uint8_t i = 0; i < MAX_NUM_SEGMENTS; ++i) {
       const auto &segment = _segments[i];
       auto &runtime = _segment_runtimes[i];
-      if (!runtime.repaintStatic || segment.mode != FX_MODE_STATIC ||
+      if ((!runtime.repaintStatic && !runtime.spatialDirty) ||
           !segment.isActive() || segment.stop > _length || segment.getOption(SEG_OPTION_FREEZE))
         continue;
       setPixelSegment(i);
-      fill(SEGCOLOR(0));
-      runtime.repaintStatic = false;
-      repaint = true;
+      if (segment.mode == FX_MODE_STATIC && runtime.repaintStatic) {
+        fill(SEGCOLOR(0));
+        runtime.repaintStatic = false;
+        repaint = true;
+      } else if (isSpatialMode(segment.mode) && runtime.spatialDirty && runtime.spatialShown) {
+        frame_timing_begin();
+        FRAME_TIMING_STAMP(repaint_start);
+        if (renderSpatial(segment.mode, runtime.spatialDisplayed)) {
+          frame_timing_effect(repaint_start);
+          runtime.spatialDirty = false;
+          repaint = true;
+        }
+      }
     }
   }
   _spatial.endFrame();
@@ -241,8 +321,8 @@ bool WS2812FX::service() {
   _triggered = false;
   if (outputReady && (effectFrame || repaint || (spareOutput && _showRequested))) {
     showFrame(effectFrame);
-  } else if (effectFrame) {
-    _showRequested = true;
+  } else {
+    if (effectFrame) _showRequested = true;
     frame_timing_cancel();
   }
   return true;
@@ -336,65 +416,87 @@ CRGB WS2812FX::spatial_color(const SpatialFrame &, uint8_t x, uint8_t y, const v
   }
 }
 
-uint16_t WS2812FX::mode_spatial(spatial_fx::Effect kind) {
+bool WS2812FX::renderSpatial(uint8_t mode, uint8_t phase, bool *changed) {
   const auto *view = _spatial.acquire(_lengthRaw);
-  if (view) {
-    const spatial_fx::Frame frame(kind, uint8_t(SEGENV.step), view->width, view->height, SEGCOLOR(0));
-    const uint16_t offset = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
-    const Spatial::Color color = kind >= spatial_fx::Effect::Fire ? spatial_color :
-          +[](const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
-            const auto &geometry = *static_cast<const spatial_fx::Frame *>(context);
-            return CRGB(rainbow_wheel(spatial_fx::index(geometry, x, y)));
-          };
-    if (_spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset, color, &frame))
-      SEGENV.step = uint8_t(SEGENV.step + 1U);
-  }
-  return speedDelay(segment_runtime::SpeedTiming::Spatial);
-}
-
-uint16_t WS2812FX::mode_spatial_vertical() { return mode_spatial(spatial_fx::Effect::Vertical); }
-uint16_t WS2812FX::mode_spatial_horizontal() { return mode_spatial(spatial_fx::Effect::Horizontal); }
-uint16_t WS2812FX::mode_spatial_diagonal() { return mode_spatial(spatial_fx::Effect::Diagonal); }
-uint16_t WS2812FX::mode_spatial_radial() { return mode_spatial(spatial_fx::Effect::Radial); }
-uint16_t WS2812FX::mode_spatial_rotation() { return mode_spatial(spatial_fx::Effect::Rotation); }
-uint16_t WS2812FX::mode_spatial_noise() { return mode_spatial(spatial_fx::Effect::Noise); }
-
-uint16_t WS2812FX::mode_spatial_fire() { return mode_spatial(spatial_fx::Effect::Fire); }
-uint16_t WS2812FX::mode_spatial_aurora() { return mode_spatial(spatial_fx::Effect::Aurora); }
-uint16_t WS2812FX::mode_spatial_ocean() { return mode_spatial(spatial_fx::Effect::Ocean); }
-uint16_t WS2812FX::mode_spatial_sunset() { return mode_spatial(spatial_fx::Effect::Sunset); }
-uint16_t WS2812FX::mode_spatial_plasma() { return mode_spatial(spatial_fx::Effect::Plasma); }
-uint16_t WS2812FX::mode_spatial_rings() { return mode_spatial(spatial_fx::Effect::Rings); }
-uint16_t WS2812FX::mode_spatial_spiral() { return mode_spatial(spatial_fx::Effect::Spiral); }
-uint16_t WS2812FX::mode_spatial_scanner() { return mode_spatial(spatial_fx::Effect::Scanner); }
-
-// A solid primary-color line, one coordinate cell thick, sweeping the full map.
-// The position advances once per successfully rendered frame and wraps to zero.
-uint16_t WS2812FX::mode_spatial_line(bool vertical) {
-  const auto *view = _spatial.acquire(_lengthRaw);
-  if (view) {
-    struct LineFrame {
-      uint8_t pos;
-      uint32_t color;
-      bool vertical;
-    };
+  if (!view) return false;
+  const uint16_t offset = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
+  const bool line = mode == FX_MODE_SPATIAL_LINE_VERTICAL || mode == FX_MODE_SPATIAL_LINE_HORIZONTAL;
+  if (line) {
+    struct LineFrame { uint8_t pos; uint32_t color; bool vertical; };
+    const bool vertical = mode == FX_MODE_SPATIAL_LINE_VERTICAL;
     const uint16_t extent = vertical ? view->width : view->height;
-    uint8_t pos = uint8_t(SEGENV.step);
-    if (pos >= extent) pos = uint8_t(extent - 1U); // Normalize after a smaller map.
-    const LineFrame frame{pos, SEGCOLOR(0), vertical};
-    const uint16_t offset = _skipFirstMode ? LED_SKIP_AMOUNT : 0;
-    if (_spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset,
-          [](const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
-            const auto &line = *static_cast<const LineFrame *>(context);
-            return (line.vertical ? x : y) == line.pos ? CRGB(line.color) : CRGB::Black;
-          }, &frame))
-      SEGENV.step = extent > 1U ? uint8_t(pos + 1U >= extent ? 0U : pos + 1U) : pos;
+    const LineFrame frame{uint8_t(MIN(phase, extent - 1U)), SEGCOLOR(0), vertical};
+    return _spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset,
+        [](const SpatialFrame &, uint8_t x, uint8_t y, const void *context) {
+          const auto &lineFrame = *static_cast<const LineFrame *>(context);
+          return (lineFrame.vertical ? x : y) == lineFrame.pos ? CRGB(lineFrame.color) : CRGB::Black;
+        }, &frame, changed);
   }
-  return speedDelay(segment_runtime::SpeedTiming::Spatial);
+  const auto kind = static_cast<spatial_fx::Effect>(mode <= FX_MODE_SPATIAL_NOISE
+      ? mode - FX_MODE_SPATIAL_VERTICAL : mode - FX_MODE_SPATIAL_FIRE + 6);
+  struct RenderFrame { spatial_fx::Frame geometry; bool tint; };
+  const RenderFrame frame{spatial_fx::Frame(kind, phase, view->width, view->height, SEGCOLOR(0)),
+                          SEGENV.externalRgb && kind != spatial_fx::Effect::Scanner};
+  return _spatial.render(_leds, _lengthRaw, SEGMENT.start + offset, SEGMENT.stop + offset,
+      [](const SpatialFrame &view, uint8_t x, uint8_t y, const void *context) {
+        const auto &f = *static_cast<const RenderFrame *>(context);
+        CRGB c = f.geometry.effect >= spatial_fx::Effect::Fire ? spatial_color(view, x, y, &f.geometry)
+            : CRGB(rainbow_wheel(spatial_fx::index(f.geometry, x, y)));
+        if (f.tint) {
+          const CRGB target(f.geometry.primary);
+          const uint8_t m = MAX(c.r, MAX(c.g, c.b));
+          c.r = (c.r + (uint16_t(m) * target.r + 127U) / 255U + 1U) / 2U;
+          c.g = (c.g + (uint16_t(m) * target.g + 127U) / 255U + 1U) / 2U;
+          c.b = (c.b + (uint16_t(m) * target.b + 127U) / 255U + 1U) / 2U;
+        }
+        return c;
+      }, &frame, changed);
 }
 
-uint16_t WS2812FX::mode_spatial_line_vertical() { return mode_spatial_line(true); }
-uint16_t WS2812FX::mode_spatial_line_horizontal() { return mode_spatial_line(false); }
+uint16_t WS2812FX::spatialStep() {
+  const auto *view = _spatial.acquire(_lengthRaw);
+  if (!view) return speedDelay(segment_runtime::SpeedTiming::Spatial);
+  const uint16_t extent = SEGMENT.mode == FX_MODE_SPATIAL_LINE_VERTICAL ? view->width :
+      SEGMENT.mode == FX_MODE_SPATIAL_LINE_HORIZONTAL ? view->height : 256;
+  const uint32_t nowUp = millis();
+  if (SEGENV.externalSpeed) {
+    advanceSpatial(SEGENV, nowUp);
+    SEGENV.spatialPaused = false;
+    if (extent != SEGENV.spatialExtent) {
+      SEGENV.spatialPhase = MIN(SEGENV.spatialPhase, (uint32_t(extent) << 16) - 1U);
+      SEGENV.spatialExtent = extent;
+      updateSpatialRate(SEGENV, SEGMENT);
+    }
+  } else SEGENV.spatialExtent = extent;
+  const uint8_t phase = SEGENV.externalSpeed ? SEGENV.spatialPhase >> 16 : MIN(SEGENV.step, extent - 1U);
+  SEGENV.spatialChanged = !SEGENV.spatialShown || SEGENV.spatialDirty;
+  if (renderSpatial(SEGMENT.mode, phase, SEGENV.externalSpeed ? &SEGENV.spatialChanged : nullptr)) {
+    SEGENV.spatialDisplayed = phase;
+    SEGENV.spatialShown = true;
+    SEGENV.spatialDirty = false;
+    SEGENV.step = (uint16_t(phase) + 1U) % extent;
+  }
+  return SEGENV.externalSpeed ? FRAMETIME : speedDelay(segment_runtime::SpeedTiming::Spatial);
+}
+
+uint16_t WS2812FX::mode_spatial_vertical() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_horizontal() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_diagonal() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_radial() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_rotation() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_noise() { return spatialStep(); }
+
+uint16_t WS2812FX::mode_spatial_fire() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_aurora() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_ocean() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_sunset() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_plasma() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_rings() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_spiral() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_scanner() { return spatialStep(); }
+
+uint16_t WS2812FX::mode_spatial_line_vertical() { return spatialStep(); }
+uint16_t WS2812FX::mode_spatial_line_horizontal() { return spatialStep(); }
 
 void WS2812FX::setPixelColor(uint16_t n, uint32_t c) {
   uint8_t r = (c >> 16);
@@ -617,6 +719,7 @@ void WS2812FX::setDynamicColor(uint8_t slot, uint32_t primary) {
   if (segment.colors[0] == primary) return;
   segment.colors[0] = primary;
   if (segment.mode == FX_MODE_STATIC) _segment_runtimes[slot].repaintStatic = true;
+  if (_segment_runtimes[slot].externalRgb) _segment_runtimes[slot].spatialDirty = true;
 }
 
 uint8_t WS2812FX::phaseRate(uint8_t mode, uint8_t speed) {
@@ -654,6 +757,12 @@ void WS2812FX::setDynamicSpeed(uint8_t slot, uint8_t speed) {
   // Keep the 16-bit phase identical on both sides of the rate change.
   const uint32_t rateChange = uint32_t(phaseRate(segment.mode, segment.speed)) - phaseRate(segment.mode, speed);
   if (runtime.call) runtime.phaseOffset += (nowUp + timebase) * rateChange;
+  if (runtime.externalSpeed) {
+    advanceSpatial(runtime, nowUp);
+    segment.speed = speed;
+    updateSpatialRate(runtime, segment);
+    return;
+  }
   segment.speed = speed;
   if (!segment.isActive() || !runtime.scheduled ||
       runtime.speedTiming == segment_runtime::SpeedTiming::Fixed ||

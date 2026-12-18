@@ -39,11 +39,15 @@ python -B utils/web_converter/webConverter.py --check
 
 Конвертер создаёт `web_assets.bin`, `web_assets.h` и промежуточные gzip-файлы в `user_components/http_app/data/web/`. Параметр --all-assets дополнительно сжимает файлы вне встроенного набора. Примеры JSON и default.lang обслуживаются рабочими HTTP-обработчиками. Make встраивает BIN, а HTTP использует смещения из заголовка. Обновляйте пару вместе. Для обычной упаковки достаточно Python 3, дополнительные зависимости относятся к опциональной минификации.
 
+Исходники LED Map разделены между `web_interface/js/ledmap.js` и файлами `ledmap_*.js`. Конвертер объединяет их в порядке зависимостей в один ресурс `js/ledmap.js`, который загружает страница редактора.
+
 В Bash с C/C++ компиляторами запустите `tests/{led_map,led_map_http,led_map_spatial,mqtt_control,ws2812_uart}/run.sh` по одному и `tests/mqtt_control/run_nvs.sh`. Для `tests/memory_001a_fix/run.sh` укажите `IDF_PATH` на пропатченный SDK и используйте Clang с ASan/UBSan. Переменная `PYTHON` выбирает интерпретатор для извлечения исходника HTTPD. Проверка дескриптора версии запускается как `python tests/fw_version/test_info.py build` с заданным `IDF_PATH` и toolchain в PATH.
 
 Для JS используйте Node и файлы `test_*.js` в `tests/{led_map_web,mqtt_control,fw_version}`. Для браузерного стенда запустите Chrome с отдельным профилем, headless и CDP на loopback-порту 9338, затем `python tests/led_map_web/browser.py` с пакетом `websocket-client`. Снимки направляйте в `LED_MAP_ARTIFACTS`. Для проверки камеры на имитаторе выполните `python tests/camera_feasibility/run.py` с пакетами `websocket-client` и Pillow. Запускайте стенд с отдельным рабочим каталогом, если нужно сохранить прежние результаты. Сетевую проверку MQTT настраивайте по `tests/mqtt_control/broker.example.json`, локальные учётные данные оставляйте в игнорируемом `broker.json`.
 
 Для отдельной сессии диагностики `python utils/capture_uart.py COM10 .scratch/uart.log --seconds 60` записывает UART с отметками времени. Требуется pyserial. Проверьте журнал перед передачей.
+
+Проверка `tests/fw_version/test_info.py` также прогоняет production-обработчик discovery с версией из собранного BIN и тестовыми настройками и MAC. Для параллельного запуска или нового каталога артефактов задайте `FW_VERSION_HOST_OUT`.
 
 ## Подготовка OTA
 
@@ -52,5 +56,3 @@ python -B utils/web_converter/webConverter.py --check
 ## Хранение материалов
 
 Постоянные инструменты храните в `utils/` или `tests/`. Используйте `build/`, `build-diagnostics/` и `.scratch/` для временных результатов. Переносите выводы завершённых этапов в актуальные документы и сохраняйте критические исходные измерения. Обновляйте существующий документ и сохраняйте регрессионные тесты.
-
-Исходники LED Map разделены между `web_interface/js/ledmap.js` и файлами `ledmap_*.js`. Конвертер объединяет их в порядке зависимостей в один ресурс `js/ledmap.js`, который загружает страница редактора.

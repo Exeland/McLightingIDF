@@ -12,7 +12,7 @@ for threshold in 64 96; do
     "$out/uart-$threshold.exe"
 done
 "${CXX:-clang++}" -std=c++17 -Wall -Wextra -Werror \
-    -Itests/led_map_http -Itests/led_map -Iuser_components/led_map -Iuser_components/ws2812 \
+    -Itests/led_map_http -Itests/led_map -Itests/led_map_spatial -Iuser_components/led_map -Iuser_components/ws2812 \
     -Iuser_components/app_storage "-I$sdk/components/esp_common/include" \
-    tests/led_map_http/test_animator.cpp -o "$out/animator.exe"
+    tests/led_map_http/test_animator.cpp main/animator_modulation.cpp -o "$out/animator.exe"
 "$out/animator.exe"

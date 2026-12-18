@@ -320,6 +320,10 @@ char *get_sett_sys_json_data(void)
     json_append_int(&wr, sett.leds.cnt);
     json_append(&wr, ",\"led_order\":");
     json_append_string(&wr, settings_leds_order_val_get(sett.leds.order), JSON_ENUM_TEXT_MAX);
+    json_append(&wr, sett.direct_enabled ? ",\"direct_enabled\":true" : ",\"direct_enabled\":false");
+    json_append(&wr, sett.direct_filtered ? ",\"direct_filtered\":true" : ",\"direct_filtered\":false");
+    json_append(&wr, ",\"direct_ip\":");
+    json_append_string(&wr, sett.direct_ip, sizeof(sett.direct_ip));
     json_append(&wr, "}");
     return json_finish(&wr);
 }
