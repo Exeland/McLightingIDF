@@ -1,8 +1,14 @@
-﻿# McLightingIDF
+# McLightingIDF
 
 McLightingIDF — прошивка для управления адресной RGB-подсветкой WS2812 на ESP8266. Контроллер поддерживает локальный веб-интерфейс, управление по MQTT, интеграцию с умным домом Рокет Хоум и светомузыку через McLightingApp.
 
 Текущая версия прошивки — **1.0.0**.
+
+## Скачать
+
+- [Страница релизов](https://github.com/Exeland/McLightingIDF/releases)
+- [OTA BIN — v1.0.0-rc.1](https://github.com/Exeland/McLightingIDF/releases/download/v1.0.0-rc.1/McLighting-ESP8266-OTA.bin)
+- [USB ZIP — v1.0.0-rc.1](https://github.com/Exeland/McLightingIDF/releases/download/v1.0.0-rc.1/McLighting-ESP8266-USB.zip)
 
 ## История проекта
 
