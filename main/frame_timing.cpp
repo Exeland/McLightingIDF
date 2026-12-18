@@ -1,10 +1,19 @@
+/*
+ * @FilePath: frame_timing.cpp
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-18
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
+ */
 #include "frame_timing.h"
 
 #ifdef FRAME_TIMING_DIAGNOSTICS
 #include <inttypes.h>
 #include "esp_log.h"
 
-struct TimingStats {
+struct TimingStats
+{
     uint64_t sum;
     uint64_t max;
     uint32_t count;
@@ -12,14 +21,16 @@ struct TimingStats {
     void add(uint64_t us)
     {
         sum += us;
-        if (us > max) max = us;
+        if (us > max)
+            max = us;
         ++count;
     }
 
     uint64_t average() const { return count ? sum / count : 0; }
 };
 
-static struct {
+static struct
+{
     int64_t start;
     int64_t tx_start;
     uint64_t effect;
@@ -30,7 +41,8 @@ static struct {
     bool has_effect;
 } frame;
 
-static struct {
+static struct
+{
     TimingStats effect, rgb, encode, wait, total, interval;
     unsigned failed;
 } window;
@@ -40,7 +52,8 @@ static int64_t last_report;
 
 void frame_timing_begin(void)
 {
-    if (!frame.active) {
+    if (!frame.active)
+    {
         frame = {};
         frame.start = esp_timer_get_time();
         frame.active = true;
@@ -82,16 +95,19 @@ void frame_timing_finish(bool success)
 {
     const int64_t end = esp_timer_get_time();
     frame_timing_cancel();
-    if (!success) {
+    if (!success)
+    {
         ++window.failed;
         return;
     }
-    if (frame.has_effect) window.effect.add(frame.effect);
+    if (frame.has_effect)
+        window.effect.add(frame.effect);
     window.rgb.add(frame.rgb);
     window.encode.add(frame.encode);
     window.wait.add(frame.wait);
     window.total.add(end - frame.start);
-    if (last_tx_start) window.interval.add(frame.tx_start - last_tx_start);
+    if (last_tx_start)
+        window.interval.add(frame.tx_start - last_tx_start);
     last_tx_start = frame.tx_start;
 }
 
@@ -108,13 +124,16 @@ static uint32_t printable_us(uint64_t us)
 void frame_timing_report(unsigned led_count, unsigned mode)
 {
     const int64_t now = esp_timer_get_time();
-    if (!last_report) {
+    if (!last_report)
+    {
         last_report = now;
         return;
     }
-    if (now - last_report < 5000000) return;
+    if (now - last_report < 5000000)
+        return;
     last_report = now;
-    if (!window.total.count && !window.failed) return;
+    if (!window.total.count && !window.failed)
+        return;
     ESP_LOGI("frame_timing",
              "leds=%u mode_now=%u failed=%u n/avg/max_us effect=" TIMING_FORMAT
              " rgb=" TIMING_FORMAT " encode=" TIMING_FORMAT " wait=" TIMING_FORMAT

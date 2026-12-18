@@ -1,3 +1,11 @@
+/*
+ * @FilePath: memory_diagnostics.h
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-18
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
+ */
 #pragma once
 
 #ifdef MEMORY_RESOURCE_DIAGNOSTICS

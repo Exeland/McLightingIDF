@@ -1,3 +1,11 @@
+/*
+ * @FilePath: app_storage.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-03
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
+ */
 #include "app_storage.h"
 
 #include <limits.h>
@@ -24,33 +32,33 @@
 #define SETTINGS_STRING_CAP MAX_SIZE(SETTINGS_AUTH_PW_SZ, MAX_SIZE(SETTINGS_SSID_MAX_SZ, MAX_SIZE(SETTINGS_PW_MAX_SZ, SETTINGS_MQTT_HOST_SZ)))
 
 /* X(kind, member, NVS key) */
-#define SETTINGS_FIELDS(X)                                \
-    X(STR, auth.pswd, "s3")                               \
-    X(STR, ap.ssid, "s4")                                 \
-    X(STR, ap.pswd, "s5")                                 \
-    X(STR, nw.ssid, "s6")                                 \
-    X(STR, nw.pswd, "s7")                                 \
-    X(BOOL, nw_enable, "s2")                              \
-    X(INT, protocol, "s8")                                \
-    X(INT, lang, "s16")                                   \
-    X(INT, leds.cnt, "s17")                               \
-    X(INT, leds.order, "s18")                             \
-    X(INT, leds_anim.mode, "s19")                         \
-    X(INT, leds_anim.color, "s20")                        \
-    X(INT, leds_anim.speed, "s21")                        \
-    X(INT, leds_anim.brght, "s22")                        \
-    X(INT, leds_anim.power_off, "s23")                    \
-    X(STR, mqtt.host, "s24")                              \
-    X(STR, mqtt.base_topic, "s25")                        \
-    X(STR, mqtt.credentials.username, "s26")              \
-    X(STR, mqtt.credentials.password, "s27")              \
-    X(STR, mqtt.client_id, "s28")                         \
-    X(INT, mqtt.profile, "s29")                           \
-    X(INT, mqtt.port, "s30")                              \
-    X(BOOL, direct_enabled, "s32") \
-    X(BOOL, direct_filtered, "s33") \
-    X(STR, direct_ip, "s34") \
-    X(BOOL, mqtt.enabled, "s31")                          \
+#define SETTINGS_FIELDS(X)                   \
+    X(STR, auth.pswd, "s3")                  \
+    X(STR, ap.ssid, "s4")                    \
+    X(STR, ap.pswd, "s5")                    \
+    X(STR, nw.ssid, "s6")                    \
+    X(STR, nw.pswd, "s7")                    \
+    X(BOOL, nw_enable, "s2")                 \
+    X(INT, protocol, "s8")                   \
+    X(INT, lang, "s16")                      \
+    X(INT, leds.cnt, "s17")                  \
+    X(INT, leds.order, "s18")                \
+    X(INT, leds_anim.mode, "s19")            \
+    X(INT, leds_anim.color, "s20")           \
+    X(INT, leds_anim.speed, "s21")           \
+    X(INT, leds_anim.brght, "s22")           \
+    X(INT, leds_anim.power_off, "s23")       \
+    X(STR, mqtt.host, "s24")                 \
+    X(STR, mqtt.base_topic, "s25")           \
+    X(STR, mqtt.credentials.username, "s26") \
+    X(STR, mqtt.credentials.password, "s27") \
+    X(STR, mqtt.client_id, "s28")            \
+    X(INT, mqtt.profile, "s29")              \
+    X(INT, mqtt.port, "s30")                 \
+    X(BOOL, direct_enabled, "s32")           \
+    X(BOOL, direct_filtered, "s33")          \
+    X(STR, direct_ip, "s34")                 \
+    X(BOOL, mqtt.enabled, "s31")             \
     X(INT, vers, "s1")
 
 typedef enum
@@ -382,12 +390,14 @@ static esp_err_t probe_map_key(nvs_handle handle)
     esp_err_t err = nvs_get_str(handle, MAP_KEY, NULL, &length);
     if (err != ESP_ERR_NVS_NOT_FOUND)
         return err == ESP_OK ? ESP_ERR_NVS_TYPE_MISMATCH : err;
-#define PROBE_MAP_TYPE(type, c_type) do { \
-    c_type value; \
-    err = nvs_get_##type(handle, MAP_KEY, &value); \
-    if (err != ESP_ERR_NVS_NOT_FOUND) \
-        return err == ESP_OK ? ESP_ERR_NVS_TYPE_MISMATCH : err; \
-} while (0)
+#define PROBE_MAP_TYPE(type, c_type)                                \
+    do                                                              \
+    {                                                               \
+        c_type value;                                               \
+        err = nvs_get_##type(handle, MAP_KEY, &value);              \
+        if (err != ESP_ERR_NVS_NOT_FOUND)                           \
+            return err == ESP_OK ? ESP_ERR_NVS_TYPE_MISMATCH : err; \
+    } while (0)
     PROBE_MAP_TYPE(i8, int8_t);
     PROBE_MAP_TYPE(u8, uint8_t);
     PROBE_MAP_TYPE(i16, int16_t);
@@ -410,35 +420,53 @@ esp_err_t app_storage_read_led_map(size_t min_length, size_t max_length,
 
     nvs_handle handle;
     esp_err_t err = nvs_open(MAP_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
+    if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
         *key_state = APP_STORAGE_KEY_ABSENT;
         return ESP_OK;
     }
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK)
+        return err;
 
     size_t size = 0;
     err = nvs_get_blob(handle, MAP_KEY, NULL, &size);
-    if (err == ESP_ERR_NVS_NOT_FOUND) err = probe_map_key(handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
+    if (err == ESP_ERR_NVS_NOT_FOUND)
+        err = probe_map_key(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
         *key_state = APP_STORAGE_KEY_ABSENT;
         err = ESP_OK;
-    } else if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
+    }
+    else if (err == ESP_ERR_NVS_TYPE_MISMATCH)
+    {
         *key_state = APP_STORAGE_KEY_PRESENT;
-    } else if (err == ESP_OK) {
+    }
+    else if (err == ESP_OK)
+    {
         *key_state = APP_STORAGE_KEY_PRESENT;
-        if (size < min_length || size > max_length) {
+        if (size < min_length || size > max_length)
+        {
             err = ESP_ERR_INVALID_SIZE;
-        } else {
+        }
+        else
+        {
             uint8_t *buffer = malloc(size);
-            if (!buffer) {
+            if (!buffer)
+            {
                 err = ESP_ERR_NO_MEM;
-            } else {
+            }
+            else
+            {
                 err = nvs_get_blob(handle, MAP_KEY, buffer, &size);
-                if (err == ESP_OK) {
+                if (err == ESP_OK)
+                {
                     *blob = buffer;
                     *length = size;
-                } else {
-                    if (err == ESP_ERR_NVS_NOT_FOUND) *key_state = APP_STORAGE_KEY_UNKNOWN;
+                }
+                else
+                {
+                    if (err == ESP_ERR_NVS_NOT_FOUND)
+                        *key_state = APP_STORAGE_KEY_UNKNOWN;
                     free(buffer);
                 }
             }
@@ -452,9 +480,11 @@ esp_err_t app_storage_write_led_map(const uint8_t *blob, size_t length)
 {
     nvs_handle handle;
     esp_err_t err = nvs_open(MAP_NAMESPACE, NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
+    if (err == ESP_OK)
+    {
         err = nvs_set_blob(handle, MAP_KEY, blob, length);
-        if (err == ESP_OK) err = nvs_commit(handle);
+        if (err == ESP_OK)
+            err = nvs_commit(handle);
         nvs_close(handle);
     }
     return err;
@@ -465,14 +495,18 @@ esp_err_t app_storage_clear_led_map(void)
     /* A read-only probe avoids creating the namespace on a fresh device. */
     nvs_handle handle;
     esp_err_t err = nvs_open(MAP_NAMESPACE, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
-    if (err != ESP_OK) return err;
+    if (err == ESP_ERR_NVS_NOT_FOUND)
+        return ESP_OK;
+    if (err != ESP_OK)
+        return err;
     nvs_close(handle);
 
     err = nvs_open(MAP_NAMESPACE, NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
+    if (err == ESP_OK)
+    {
         err = nvs_erase_key(handle, MAP_KEY);
-        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(handle);
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
+            err = nvs_commit(handle);
         nvs_close(handle);
     }
     return err;

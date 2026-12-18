@@ -1,9 +1,18 @@
+/*
+ * @FilePath: dns_response.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-18
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
+ */
 #include "dns_response.h"
 #include "dns_server.h"
 
 #include <string.h>
 
-enum {
+enum
+{
     DNS_HEADER_SIZE = 12,
     DNS_QUESTION_TAIL_SIZE = 4,
     DNS_A_RECORD_SIZE = 16,
@@ -26,9 +35,11 @@ size_t dns_build_response(const uint8_t *query, size_t length, uint32_t ip_addre
 
     const size_t question_tail = length - DNS_QUESTION_TAIL_SIZE;
     size_t cursor = DNS_HEADER_SIZE;
-    while (cursor < question_tail) {
+    while (cursor < question_tail)
+    {
         size_t label_size = query[cursor++];
-        if (label_size == 0) {
+        if (label_size == 0)
+        {
             if (cursor != question_tail)
                 return 0;
             static const uint8_t a_in[] = {0, 1, 0, 1};
@@ -37,9 +48,9 @@ size_t dns_build_response(const uint8_t *query, size_t length, uint32_t ip_addre
 
             static const uint8_t answer_prefix[] = {
                 0xc0, DNS_HEADER_SIZE, /* pointer to question name */
-                0, 1, 0, 1,          /* A, IN */
-                0, 0, 0, 0,          /* TTL */
-                0, 4                 /* IPv4 payload length */
+                0, 1, 0, 1,            /* A, IN */
+                0, 0, 0, 0,            /* TTL */
+                0, 4                   /* IPv4 payload length */
             };
             memcpy(response, query, length);
             response[2] = 0x84; /* response, authoritative, no recursion */

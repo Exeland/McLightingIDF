@@ -1,3 +1,11 @@
+/*
+ * @FilePath: ws2812_gpio.c
+ * @Description: All rights to copy, modify, distribute, and reproduce this software are reserved by Exeland (K. V. Nikitin).
+ * @Author: Exeland (K. V. Nikitin)
+ * @Date: 2026-12-18
+ * @Copyright: Copyright (c) 2026 Exeland (K. V. Nikitin). All rights reserved.
+ * @Contact: exeland86@gmail.com
+ */
 /* ws2812_gpio.c — Exeland, 2022. Legacy ESP8266 bit-bang backend. */
 #include <stdbool.h>
 #include <stddef.h>
@@ -35,7 +43,8 @@ static bool acquire(void)
     bool ok;
     taskENTER_CRITICAL();
     ok = !busy;
-    if (ok) busy = true;
+    if (ok)
+        busy = true;
     taskEXIT_CRITICAL();
     return ok;
 }
@@ -48,7 +57,7 @@ static void release(void)
 static inline __attribute__((always_inline)) uint32_t cycles(void)
 {
     uint32_t result;
-    __asm__ __volatile__("rsr %0,ccount" : "=a" (result));
+    __asm__ __volatile__("rsr %0,ccount" : "=a"(result));
     return result;
 }
 
@@ -56,9 +65,11 @@ esp_err_t ws2812_init(uint16_t count)
 {
     if (!count || count > WS2812_MAX_LEDS)
         return ESP_ERR_INVALID_ARG;
-    if (!acquire()) return ESP_ERR_INVALID_STATE;
+    if (!acquire())
+        return ESP_ERR_INVALID_STATE;
     esp_err_t err = gpio_config(&gpio_conf);
-    if (err == ESP_OK) err = gpio_set_level(WS_GPIO, 0);
+    if (err == ESP_OK)
+        err = gpio_set_level(WS_GPIO, 0);
     led_count = err == ESP_OK ? count : 0;
     if (led_count > 10)
         ESP_LOGW("ws2812_gpio", "Interrupts masked for about %u us per frame", 30U * count);
@@ -72,16 +83,24 @@ static void IRAM_ATTR transmit(const ws2812_pixel_t *pixels)
 {
     uint32_t start = cycles() - TTOT;
     taskENTER_CRITICAL();
-    for (size_t i = 0; i < led_count; ++i) {
-        for (size_t c = 0; c < 3U; ++c) {
+    for (size_t i = 0; i < led_count; ++i)
+    {
+        for (size_t c = 0; c < 3U; ++c)
+        {
             uint8_t b = pixels[i].color[c];
-            for (unsigned mask = 0x80U; mask; mask >>= 1) {
+            for (unsigned mask = 0x80U; mask; mask >>= 1)
+            {
                 const uint32_t high = (b & mask) ? T1H : T0H;
                 uint32_t now;
-                do { now = cycles(); } while ((uint32_t)(now - start) < TTOT);
+                do
+                {
+                    now = cycles();
+                } while ((uint32_t)(now - start) < TTOT);
                 GPIO.out_w1ts = GPIO_MASK;
                 start = now;
-                while ((uint32_t)(cycles() - start) < high) { }
+                while ((uint32_t)(cycles() - start) < high)
+                {
+                }
                 GPIO.out_w1tc = GPIO_MASK;
             }
         }
@@ -92,14 +111,18 @@ static void IRAM_ATTR transmit(const ws2812_pixel_t *pixels)
 esp_err_t ws2812_update(const ws2812_pixel_t *pixels, bool allow_recovery)
 {
     (void)allow_recovery;
-    if (!pixels) return ESP_ERR_INVALID_ARG;
-    if (!acquire()) return ESP_ERR_INVALID_STATE;
-    if (!led_count) {
+    if (!pixels)
+        return ESP_ERR_INVALID_ARG;
+    if (!acquire())
+        return ESP_ERR_INVALID_STATE;
+    if (!led_count)
+    {
         release();
         return ESP_ERR_INVALID_STATE;
     }
     const int64_t now = esp_timer_get_time();
-    if (now < next_frame_us) ets_delay_us((uint32_t)(next_frame_us - now));
+    if (now < next_frame_us)
+        ets_delay_us((uint32_t)(next_frame_us - now));
     transmit(pixels);
     next_frame_us = esp_timer_get_time() + WS2812_RESET_US;
     release();
