@@ -4,6 +4,14 @@ McLightingIDF — прошивка для управления адресной 
 
 Текущая версия прошивки — **1.0.0**.
 
+## Скачать прошивку
+
+Последний опубликованный выпуск — [McLighting ESP8266 v1.0.0 RC1](https://github.com/Exeland/McLightingIDF/releases/tag/v1.0.0-rc.1) (предварительная версия).
+
+- [OTA BIN](https://github.com/Exeland/McLightingIDF/releases/download/v1.0.0-rc.1/McLighting-ESP8266-OTA.bin) для обновления работающего контроллера.
+- [USB ZIP](https://github.com/Exeland/McLightingIDF/releases/download/v1.0.0-rc.1/McLighting-ESP8266-USB.zip) для первоначального программирования через USB-UART.
+- [SHA256SUMS.txt](https://github.com/Exeland/McLightingIDF/releases/download/v1.0.0-rc.1/SHA256SUMS.txt) для проверки скачанных файлов.
+
 ## История проекта
 
 McLightingIDF — полный ремейк проекта [McLighting (FabLab-Luenen)](https://github.com/FabLab-Luenen/McLighting). Исходный проект послужил отправной точкой для разработки новой реализации на ESP8266 RTOS SDK. McLightingIDF развивает его идею управления адресной подсветкой, добавляя собственную архитектуру контроллера, современный веб-интерфейс, LED Map, интеграцию MQTT и светомузыку.
