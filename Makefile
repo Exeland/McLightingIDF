@@ -37,6 +37,10 @@ check-firmware-version:
 
 .PHONY: check-httpd-sdk-patch
 check-httpd-sdk-patch:
+	@if ! git -C "$(IDF_PATH)" apply --reverse --check "$(CURDIR)/sdk_patches/esp8266-v3.4-httpd-lifecycle.patch"; then \
+		printf '%s\n' 'Apply sdk_patches/esp8266-v3.4-httpd-lifecycle.patch to the isolated SDK. See docs/DEVELOPMENT.md.' >&2; \
+		exit 1; \
+	fi
 	@if ! git -C "$(IDF_PATH)" apply --reverse --check "$(CURDIR)/sdk_patches/esp8266-v3.4-httpd-uri-oom.patch"; then \
 		printf '%s\n' 'McLighting requires the HTTPD URI OOM patch in ESP8266 RTOS SDK v3.4.' \
 		  'Apply sdk_patches/esp8266-v3.4-httpd-uri-oom.patch to an isolated SDK checkout and rebuild with IDF_PATH pointing to it.' \

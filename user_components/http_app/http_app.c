@@ -237,7 +237,8 @@ static enum
   HTTP_STOPPED,
   HTTP_STARTING,
   HTTP_RUNNING,
-  HTTP_STOPPING
+  HTTP_STOPPING, /* one active caller */
+  HTTP_STOP_PENDING /* retained handle, no active caller */
 } server_state = HTTP_STOPPED;
 
 /* Function implementations */
@@ -1344,11 +1345,12 @@ static esp_err_t http_server_get_handler(httpd_req_t *req)
 
 /* Only call synchronous stop from a task other than the HTTP server task.
  * Wi-Fi manager owns service transitions; legacy asynchronous API remains. */
-static esp_err_t http_app_finish_stop(void)
+static esp_err_t http_app_finish_stop(bool deferred)
 {
   esp_err_t err = httpd_stop(httpd_handle);
   if (err == ESP_OK)
   {
+    if (deferred) ESP_LOGI(TAG, "Deferred HTTP stop completed");
     http_udp_stop();
     http_session_clear();
     http_redirect_url = NULL;
@@ -1359,7 +1361,7 @@ static esp_err_t http_app_finish_stop(void)
     ESP_LOGE(TAG, "httpd_stop failed: %d", err);
   }
   taskENTER_CRITICAL();
-  server_state = err == ESP_OK ? HTTP_STOPPED : HTTP_RUNNING;
+  server_state = err == ESP_OK ? HTTP_STOPPED : HTTP_STOP_PENDING;
   taskEXIT_CRITICAL();
   return err;
 }
@@ -1372,20 +1374,37 @@ esp_err_t http_app_stop_sync(void)
     taskEXIT_CRITICAL();
     return ESP_OK;
   }
-  if (server_state != HTTP_RUNNING)
+  if (server_state != HTTP_RUNNING && server_state != HTTP_STOP_PENDING)
   {
     taskEXIT_CRITICAL();
     return ESP_ERR_INVALID_STATE;
   }
+  const bool deferred = server_state == HTTP_STOP_PENDING;
   server_state = HTTP_STOPPING;
   taskEXIT_CRITICAL();
-  return http_app_finish_stop();
+  return http_app_finish_stop(deferred);
 }
 
 static void http_app_stop_task(void *arg)
 {
   (void)arg;
-  (void)http_app_finish_stop();
+  if (http_app_finish_stop(false) != ESP_OK)
+  {
+    for (;;)
+    {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      taskENTER_CRITICAL();
+      if (server_state != HTTP_STOP_PENDING)
+      {
+        taskEXIT_CRITICAL();
+        break;
+      }
+      server_state = HTTP_STOPPING;
+      taskEXIT_CRITICAL();
+      if (http_app_finish_stop(true) == ESP_OK)
+        break;
+    }
+  }
   vTaskDelete(NULL);
 }
 
@@ -1524,7 +1543,7 @@ static esp_err_t http_app_register_uri_routes(void)
 
 esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
 {
-  esp_err_t err;
+  esp_err_t err = ESP_FAIL;
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   struct in_addr ip;
   int written;
@@ -1569,7 +1588,7 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
     {
       /* Retain live handle for a subsequent stop retry. */
       taskENTER_CRITICAL();
-      server_state = HTTP_RUNNING;
+      server_state = HTTP_STOP_PENDING;
       taskEXIT_CRITICAL();
       ESP_LOGE(TAG, "Route registration and rollback failed");
       return err;
@@ -1584,7 +1603,7 @@ esp_err_t http_app_start_checked(bool lru_purge_enable, char *root_ip)
   return ESP_OK;
 
 failed:
-  ESP_LOGE(TAG, "HTTP server startup failed");
+  ESP_LOGE(TAG, "HTTP server startup failed: %d", (int)err);
   httpd_handle = NULL;
   http_redirect_url = NULL;
   taskENTER_CRITICAL();

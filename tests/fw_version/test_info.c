@@ -7,6 +7,7 @@
 #include "json_maker.h"
 #include "settings.h"
 #include "led_animator.h"
+#include "../../user_components/http_app/direct_atag.h"
 #include "../../user_components/mqtt_control/mqtt_control.h"
 #include "freertos/task.h"
 
@@ -50,7 +51,7 @@ typedef struct {
     unsigned status_headers;
     size_t content_len;
     const char *body;
-    char response[320];
+    char response[1024];
 } httpd_req_t;
 typedef struct { const char *url; int type; void *data; } t_http_page_url;
 typedef char *(t_fun_get_json_data)(void);
@@ -134,6 +135,8 @@ static unsigned active_session, last_sequence, power_calls, rejected;
 static led_control_t http_control;
 static modulation_command_t http_mod;
 void led_animator_realtime_cancel(void) { active_session = 0; }
+void led_animator_http_realtime_cancel(void) { active_session = 0; }
+void led_animator_udp_stats(led_udp_stats_t *stats) { *stats = (led_udp_stats_t){0}; }
 uint32_t led_animator_realtime_begin(void) { return active_session ? 0 : (active_session = 23); }
 bool led_animator_realtime_submit(uint32_t session, uint32_t sequence,
                                   const led_control_t *control, const modulation_command_t *mod)
@@ -270,6 +273,7 @@ static void check_control_http(void)
     assert(http_control_get(&req) == ESP_OK && req.status == 200);
     assert(strstr(req.response, "\"tick_hz\":100"));
     assert(strstr(req.response, "\"modulation_version\":1"));
+    assert(strstr(req.response, "\"udp\":{\"version\":3,"));
     req.uri = "logout";
     assert(http_server_post_handler(&req) == ESP_OK && !active_session);
     assert(http_control_get(&req) == ESP_OK && req.status == 404);

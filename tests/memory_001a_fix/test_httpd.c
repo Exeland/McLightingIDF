@@ -13,7 +13,7 @@ enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_ARG, ESP_ERR_HTTPD_ALLOC_MEM,
        ESP_ERR_HTTPD_HANDLER_EXISTS, ESP_ERR_HTTPD_HANDLERS_FULL,
        ESP_ERR_HTTPD_HANDLER_NOT_FOUND, ESP_ERR_NOT_FOUND, ESP_ERR_HTTPD_TASK,
        HTTPD_404_NOT_FOUND, HTTPD_405_METHOD_NOT_ALLOWED, UF_PATH,
-       HTTPD_CTRL_SHUTDOWN, THREAD_STOPPED };
+       HTTPD_CTRL_SHUTDOWN, THREAD_STOPPING, THREAD_STOPPED, ESP_ERR_TIMEOUT };
 
 typedef struct { const char *uri; httpd_method_t method; void *user_ctx; } httpd_req_t;
 typedef struct {
@@ -41,7 +41,7 @@ struct httpd_data {
     struct httpd_req_aux hd_req_aux;
     httpd_req_t hd_req;
     struct { int handle, status; } hd_td;
-    int msg_fd;
+    int msg_fd, ctrl_fd, listen_fd;
 };
 
 #define ESP_LOGD(tag, ...) ((void)(tag))
@@ -100,10 +100,13 @@ static esp_err_t httpd_os_thread_create(int *handle, const char *name, size_t si
     return ESP_OK;
 }
 
-static void cs_send_to_ctrl_sock(int fd, int port, void *msg, size_t size)
+static int close(int fd) { (void)fd; return 0; }
+static void cs_free_ctrl_sock(int fd) { (void)fd; }
+static int cs_send_to_ctrl_sock(int fd, int port, void *msg, size_t size)
 {
     (void)fd; (void)port; (void)size;
     assert(((struct httpd_ctrl_data *)msg)->hc_msg == HTTPD_CTRL_SHUTDOWN);
+    return (int)size;
 }
 
 static void httpd_os_thread_sleep(int ms) { (void)ms; abort(); }

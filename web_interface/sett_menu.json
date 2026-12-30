@@ -4,7 +4,6 @@
       "html": "inpt",
       "id": "pswd",
       "type": "pswd",
-      "val": "********",
       "label": "setting_name_auth_pswd",
       "description": "setting_desc_auth_pswd",
       "secret": true,
@@ -18,7 +17,6 @@
       "html": "inpt",
       "id": "ssid",
       "type": "txt",
-      "val": "",
       "label": "setting_name_ap_ssid",
       "description": "setting_desc_ap_ssid",
       "maxBytes": 31,
@@ -28,7 +26,6 @@
       "html": "inpt",
       "id": "pswd",
       "type": "pswd",
-      "val": "",
       "label": "setting_name_ap_pswd",
       "description": "setting_desc_ap_pswd",
       "secret": true,
@@ -42,7 +39,6 @@
       "html": "inpt",
       "id": "enbl",
       "type": "chbx",
-      "val": false,
       "label": "setting_name_nw_enbl",
       "description": "setting_desc_nw_enbl"
     },
@@ -50,7 +46,6 @@
       "html": "inpt",
       "id": "ssid",
       "type": "txt",
-      "val": "",
       "label": "setting_name_nw_ssid",
       "description": "setting_desc_nw_ssid",
       "maxBytes": 31,
@@ -63,7 +58,6 @@
       "html": "inpt",
       "id": "pswd",
       "type": "pswd",
-      "val": "",
       "label": "setting_name_nw_pswd",
       "description": "setting_desc_nw_pswd",
       "secret": true,
@@ -76,7 +70,6 @@
     {
       "html": "sel",
       "id": "lang",
-      "val": "ru",
       "opt": [
         "ru",
         "en"
@@ -89,7 +82,6 @@
       "html": "inpt",
       "id": "led_cnt",
       "type": "num",
-      "val": 8,
       "label": "setting_name_sys_led_cnt",
       "description": "setting_desc_sys_led_cnt",
       "min": 1,
@@ -99,7 +91,6 @@
     {
       "html": "sel",
       "id": "led_order",
-      "val": "RGB",
       "opt": [
         "RGB",
         "GBR",
@@ -113,15 +104,15 @@
       "optionLabelPrefix": "setting_name_sys_led_order_"
     },
     {
-      "html":"inpt", "id":"direct_enabled", "type":"chbx", "val":false,
+      "html":"inpt", "id":"direct_enabled", "type":"chbx",
       "label":"direct_enable"
     },
     {
-      "html":"inpt", "id":"direct_filtered", "type":"chbx", "val":false,
+      "html":"inpt", "id":"direct_filtered", "type":"chbx",
       "label":"direct_filter", "description":"direct_filter_desc"
     },
     {
-      "html":"inpt", "id":"direct_ip", "type":"txt", "val":"", "maxBytes":15, "required":false,
+      "html":"inpt", "id":"direct_ip", "type":"txt", "maxBytes":15, "required":false,
       "label":"direct_ip", "visibleIf":{"direct_filtered":true},
       "requiredIf":{"direct_filtered":true}
     }
@@ -143,59 +134,9 @@
     }
   ],
   "meta": {
-    "auth": {
-      "load": {
-        "url": "sett_auth.json"
-      },
-      "save": {
-        "transport": "form",
-        "url": "sett_auth.json",
-        "include": []
-      }
-    },
-    "ap": {
-      "load": {
-        "url": "sett_ap.json"
-      },
-      "save": {
-        "transport": "form",
-        "url": "sett_ap.json",
-        "include": []
-      }
-    },
-    "nw": {
-      "load": {
-        "url": "sett_nw.json"
-      },
-      "save": {
-        "transport": "form",
-        "url": "sett_nw.json",
-        "include": []
-      }
-    },
-    "sys": {
-      "load": {
-        "url": "sett_sys.json"
-      },
-      "save": {
-        "transport": "form",
-        "url": "sett_sys.json",
-        "include": []
-      }
-    },
     "mqtt": {
       "label": "mqtt_section",
-      "load": {
-        "url": "sett_mqtt.json"
-      },
-      "save": {
-        "transport": "form",
-        "url": "sett_mqtt.json",
-        "include": [
-          "enabled",
-          "profile"
-        ]
-      },
+      "save": {"include":["enabled","profile"]},
       "variant": {
         "field": "profile",
         "query": "profile"
@@ -210,14 +151,12 @@
       "html": "inpt",
       "id": "enabled",
       "type": "chbx",
-      "val": false,
       "label": "mqtt_enable",
       "description": "mqtt_enabled_description"
     },
     {
       "html": "sel",
       "id": "profile",
-      "val": "custom",
       "opt": [
         "custom",
         "rocket"
@@ -230,7 +169,6 @@
       "html": "inpt",
       "id": "host",
       "type": "txt",
-      "val": "",
       "label": "mqtt_host",
       "scoped": true,
       "visibleIf": {
@@ -247,7 +185,6 @@
       "html": "inpt",
       "id": "port",
       "type": "num",
-      "val": 1883,
       "label": "mqtt_port",
       "scoped": true,
       "visibleIf": {
@@ -262,7 +199,6 @@
       "html": "inpt",
       "id": "base_topic",
       "type": "txt",
-      "val": "",
       "label": "mqtt_topic",
       "scoped": true,
       "visibleIf": {
@@ -276,7 +212,6 @@
       "html": "inpt",
       "id": "client_id",
       "type": "txt",
-      "val": "",
       "label": "mqtt_client_id",
       "description": "mqtt_client_id_description",
       "maxBytes": 23,
@@ -286,9 +221,7 @@
       "html": "inpt",
       "id": "username",
       "type": "txt",
-      "val": "",
       "label": "mqtt_username",
-      "scoped": true,
       "maxBytes": 128,
       "requiredIf": {
         "enabled": true,
@@ -300,9 +233,7 @@
       "html": "inpt",
       "id": "password",
       "type": "pswd",
-      "val": "",
       "label": "password",
-      "scoped": true,
       "secret": true,
       "writeOnly": true,
       "present": "password_set",

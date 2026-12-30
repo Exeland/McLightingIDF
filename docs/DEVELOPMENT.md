@@ -8,16 +8,17 @@
 
 ```sh
 sdk="$PWD/.local/esp8266-sdk-v3.4"
-patch="$PWD/sdk_patches/esp8266-v3.4-httpd-uri-oom.patch"
 git clone https://github.com/espressif/ESP8266_RTOS_SDK.git "$sdk"
 git -C "$sdk" checkout 89a3f254b63819035f65d9c5dcdae8864f1a6a8a
 git -C "$sdk" submodule update --init --recursive
-git -C "$sdk" apply --check "$patch"
-git -C "$sdk" apply "$patch"
-git -C "$sdk" apply --reverse --check "$patch"
+for patch in "$PWD"/sdk_patches/esp8266-v3.4-httpd-{uri-oom,lifecycle}.patch; do
+    git -C "$sdk" apply --check "$patch"
+    git -C "$sdk" apply "$patch"
+    git -C "$sdk" apply --reverse --check "$patch"
+done
 ```
 
-Подготовленная копия нужна всем задачам ESP8266 в VS Code. Make проверяет патч и версию MAJOR.MINOR.PATCH из `version.txt`. /info.json отдаёт версию из OTA-дескриптора, ревизию Git с признаком dirty и версию SDK. В экспорте без Git ревизия отображается как unknown. Параметры платы и разметка берутся из `sdkconfig`, `sdkconfig.defaults` и `partitions.csv`.
+Если патч URI уже установлен, примените только lifecycle. Подготовленная копия нужна всем задачам ESP8266 в VS Code. Make проверяет оба патча и версию MAJOR.MINOR.PATCH из `version.txt`. /info.json отдаёт версию из OTA-дескриптора, ревизию Git с признаком dirty и версию SDK. В экспорте без Git ревизия отображается как unknown. Параметры платы и разметка берутся из `sdkconfig`, `sdkconfig.defaults` и `partitions.csv`.
 
 ## Сборка
 

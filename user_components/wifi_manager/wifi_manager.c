@@ -40,6 +40,7 @@
 #define WM_QUEUE_LENGTH 8U
 #define WM_TASK_STACK 4096U
 #define WM_POLL_MS 100U
+#define WM_BACKGROUND_MS 30000U
 #define WM_CONNECT_TIMEOUT_MS 30000U
 #define WM_SCAN_TIMEOUT_MS 30000U
 #define WM_SERVICE_RETRY_MS 1000U
@@ -134,6 +135,9 @@ static bool sta_ip_dirty;
 static bool ap_fallback_pending;
 static bool dns_running;
 static bool http_running;
+static bool http_stop_pending;
+static bool recovering_sta;
+static TickType_t background_started;
 static wm_service_t service_mode;
 static uint32_t service_ip;
 static uint32_t sta_ip;
@@ -346,9 +350,10 @@ esp_err_t wifi_manager_save_sta_config(void)
   return ESP_ERR_NOT_SUPPORTED;
 }
 
-bool wifi_manager_fetch_wifi_sta_config(void)
+static bool wm_read_sta(wifi_config_t *out)
 {
-  t_settings *sett = settings_get();
+  t_settings snapshot;
+  const t_settings *sett = settings_snapshot(&snapshot) ? &snapshot : NULL;
   wifi_config_t cfg = {0};
   size_t ssid_len;
   bool open;
@@ -366,10 +371,19 @@ bool wifi_manager_fetch_wifi_sta_config(void)
   }
 
   cfg.sta.threshold.authmode = open ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+  *out = cfg;
+  return true;
+}
+
+bool wifi_manager_fetch_wifi_sta_config(void)
+{
+  wifi_config_t cfg;
+  if (!wm_read_sta(&cfg))
+    return false;
   taskENTER_CRITICAL();
   sta_config = cfg;
   taskEXIT_CRITICAL();
-  ESP_LOGI(TAG, "STA configuration loaded (SSID length %u)", (unsigned int)ssid_len);
+  ESP_LOGI(TAG, "STA configuration loaded");
   return true;
 }
 
@@ -440,15 +454,17 @@ static void wm_reconcile_services(void)
     dns_running = false;
   }
 
-  if (http_running && service_mode == wanted && service_ip == wanted_ip)
+  if (!http_stop_pending && http_running && service_mode == wanted && service_ip == wanted_ip)
   {
     service_dirty = false;
     return;
   }
 
   /* Also stop a partially-started HTTP server before retrying. */
+  http_stop_pending = true;
   if (!wm_ok("HTTP stop", http_app_stop_sync()))
     return;
+  http_stop_pending = false;
   http_running = false;
   service_mode = WM_SERVICE_NONE;
   service_ip = 0;
@@ -534,6 +550,7 @@ static void wm_cancel_scan(void)
 
 static void wm_start_ap(void)
 {
+  recovering_sta = false;
   connecting = false;
   sta_allowed = false;
   wm_stop_retry();
@@ -550,13 +567,21 @@ static void wm_start_ap(void)
   wm_mark_services();
 }
 
+/* Only the manager task owns recovery. Manual AP never arms it. */
+static void wm_auto_ap(const char *reason)
+{
+  ESP_LOGW(TAG, "Automatic AP: %s", reason);
+  wm_start_ap();
+  recovering_sta = sta_config.sta.ssid[0] != 0;
+  background_started = xTaskGetTickCount();
+}
+
 static void wm_schedule_retry(void)
 {
-  if (!sta_allowed || ap_started ||
+  if (recovering_sta || ap_started ||
       retries >= CONFIG_WIFI_MANAGER_MAX_RETRY_START_AP)
   {
-    retries = 0;
-    wm_start_ap();
+    wm_auto_ap(recovering_sta || ap_started ? "STA failed with AP active" : "STA retry limit");
     return;
   }
   ++retries;
@@ -590,10 +615,10 @@ static void wm_connect(intptr_t reason)
   taskEXIT_CRITICAL();
 
   if (cfg.sta.ssid[0] == '\0' ||
-      !wm_set_mode(ap_started || current_mode == WIFI_MODE_AP ? WIFI_MODE_APSTA : WIFI_MODE_STA) ||
+      !wm_set_mode(recovering_sta || ap_started || current_mode == WIFI_MODE_AP ? WIFI_MODE_APSTA : WIFI_MODE_STA) ||
       !wm_ok("STA config", esp_wifi_set_config(WIFI_IF_STA, &cfg)))
   {
-    wm_start_ap();
+    wm_auto_ap("STA configuration failed");
     return;
   }
 
@@ -611,7 +636,7 @@ static void wm_connect(intptr_t reason)
   if (!wm_ok("STA connect", esp_wifi_connect()))
   {
     if (reason == CONNECTION_REQUEST_USER)
-      wm_start_ap();
+      wm_auto_ap("STA connect failed");
     else
       wm_schedule_retry();
     return;
@@ -623,7 +648,9 @@ static void wm_connect(intptr_t reason)
 static void wm_link_down(system_event_sta_disconnected_t *event)
 {
   EventBits_t bits = xEventGroupGetBits(wifi_manager_event_group);
-  if (!sta_allowed && current_mode == WIFI_MODE_AP)
+  /* A delayed disconnect may arrive before a failed AP mode change is
+   * retried. Preserve the manual/automatic choice made by wm_start_ap. */
+  if (!sta_allowed)
   {
     wm_callback(WM_EVENT_STA_DISCONNECTED, event);
     return;
@@ -637,11 +664,8 @@ static void wm_link_down(system_event_sta_disconnected_t *event)
   wm_clear_requests();
   wm_mark_services();
 
-  if (!sta_allowed ||
-      (bits & WIFI_MANAGER_REQUEST_STA_CONNECT_BIT))
-  {
-    wm_start_ap();
-  }
+  if (bits & WIFI_MANAGER_REQUEST_STA_CONNECT_BIT)
+    wm_auto_ap("STA request disconnected");
   else
   {
     wm_stop_retry();
@@ -662,6 +686,9 @@ static void wm_link_up(system_event_sta_got_ip_t *event)
   retries = 0;
   wm_stop_retry();
   wm_clear_requests();
+  if (recovering_sta)
+    ESP_LOGI(TAG, "STA connection restored");
+  recovering_sta = false;
   sta_ip = event->ip_info.ip.addr;
   mqtt_service_sta_ready();
   sta_ip_dirty = !wm_try_update_sta_ip_string(sta_ip);
@@ -691,6 +718,30 @@ static void wm_scan_done(void)
   scan_cancel_pending = false;
   xEventGroupClearBits(wifi_manager_event_group, WIFI_MANAGER_SCAN_BIT);
   wm_callback(WM_EVENT_SCAN_DONE, NULL);
+}
+
+/* Validate before applying queued IP events, including during DHCP.
+ * Switching to AP cancels the old association before using new credentials. */
+static void wm_check_sta_settings(void)
+{
+  if (!recovering_sta && !retry_pending && !connecting)
+    return;
+  wifi_config_t cfg = {0};
+  bool valid = wm_read_sta(&cfg);
+  taskENTER_CRITICAL();
+  bool changed = !valid ||
+      memcmp(cfg.sta.ssid, sta_config.sta.ssid, sizeof(cfg.sta.ssid)) ||
+      memcmp(cfg.sta.password, sta_config.sta.password, sizeof(cfg.sta.password));
+  if (changed)
+    sta_config = cfg;
+  taskEXIT_CRITICAL();
+  if (changed)
+  {
+    if (valid)
+      wm_auto_ap("STA settings changed");
+    else
+      wm_start_ap();
+  }
 }
 
 static void wm_process_pending(void)
@@ -836,7 +887,7 @@ static void wm_process_deadlines(void)
     ESP_LOGW(TAG, "STA operation timeout");
     connecting = false;
     /* Mode change terminates the outstanding STA attempt. */
-    wm_start_ap();
+    wm_auto_ap("STA/DHCP timeout");
   }
   if (scan_pending && wm_elapsed(scan_started, WM_SCAN_TIMEOUT_MS))
   {
@@ -847,7 +898,19 @@ static void wm_process_deadlines(void)
     scan_pending = scan_cancel_pending = false;
     xEventGroupClearBits(wifi_manager_event_group, WIFI_MANAGER_SCAN_BIT);
     if (sta_ip == 0)
-      wm_start_ap();
+    {
+      if (recovering_sta || sta_allowed)
+        wm_auto_ap("scan timeout");
+      else
+        wm_start_ap();
+    }
+  }
+  if (recovering_sta && !connecting && !retry_pending && !scan_pending &&
+      !ap_fallback_pending && sta_ip == 0 && wm_elapsed(background_started, WM_BACKGROUND_MS))
+  {
+    background_started = xTaskGetTickCount();
+    ESP_LOGI(TAG, "Background STA attempt");
+    wm_connect(CONNECTION_REQUEST_AUTO_RECONNECT);
   }
   if (retry_pending && wm_elapsed(retry_started, CONFIG_WIFI_MANAGER_RETRY_TIMER))
   {
@@ -1008,6 +1071,7 @@ static bool wm_stop_radio(void)
   if (!wm_ok("Wi-Fi stop", esp_wifi_stop()))
     return false;
 
+  recovering_sta = http_stop_pending = false;
   connecting = sta_allowed = ap_started = false;
   scan_pending = scan_cancel_pending = service_dirty = ap_fallback_pending = false;
   sta_ip = 0;
@@ -1076,6 +1140,7 @@ void wifi_manager(void *pvParameters)
         memory_sample("wifi-manager");
       }
 #endif
+      wm_check_sta_settings();
       wm_process_pending();
       wm_process_deadlines();
       mqtt_service_reconcile();

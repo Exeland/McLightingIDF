@@ -1,0 +1,72 @@
+--- a/components/esp_http_server/src/esp_httpd_priv.h
++++ b/components/esp_http_server/src/esp_httpd_priv.h
+@@ -46,7 +46,7 @@
+  */
+ struct thread_data {
+     othread_t handle;   /*!< Handle to thread/task */
+-    enum {
++    volatile enum {
+         THREAD_IDLE = 0,
+         THREAD_RUNNING,
+         THREAD_STOPPING,
+--- a/components/esp_http_server/include/esp_http_server.h
++++ b/components/esp_http_server/include/esp_http_server.h
+@@ -262,6 +262,8 @@
+  * @param[in] handle Handle to server returned by httpd_start
+  * @return
+  *  - ESP_OK : Server stopped successfully
++ *  - ESP_FAIL / ESP_ERR_TIMEOUT : Stop pending. The serialized owner must
++ *    keep the handle and retry httpd_stop until it returns ESP_OK.
+  *  - ESP_ERR_INVALID_ARG : Handle argument is Null
+  */
+ esp_err_t httpd_stop(httpd_handle_t handle);
+--- a/components/esp_http_server/src/httpd_main.c
++++ b/components/esp_http_server/src/httpd_main.c
+@@ -226,7 +226,6 @@
+     }
+ 
+     ESP_LOGD(TAG, LOG_FMT("web server exiting"));
+-    close(hd->msg_fd);
+     cs_free_ctrl_sock(hd->ctrl_fd);
+     httpd_close_all_sessions(hd);
+     close(hd->listen_fd);
+@@ -364,7 +363,10 @@
+                                hd->config.stack_size,
+                                hd->config.task_priority,
+                                httpd_thread, hd) != ESP_OK) {
+-        /* Failed to launch task */
++        /* No worker was started. Roll back all three descriptors here. */
++        close(hd->msg_fd);
++        cs_free_ctrl_sock(hd->ctrl_fd);
++        close(hd->listen_fd);
+         httpd_delete(hd);
+         return ESP_ERR_HTTPD_TASK;
+     }
+@@ -383,12 +385,21 @@
+     struct httpd_ctrl_data msg;
+     memset(&msg, 0, sizeof(msg));
+     msg.hc_msg = HTTPD_CTRL_SHUTDOWN;
+-    cs_send_to_ctrl_sock(hd->msg_fd, hd->config.ctrl_port, &msg, sizeof(msg));
+-
+-    ESP_LOGD(TAG, LOG_FMT("sent control msg to stop server"));
+-    while (hd->hd_td.status != THREAD_STOPPED) {
+-        httpd_os_thread_sleep(100);
+-    }
++    /* One serialized owner. Keep the sender open across delayed acknowledgements.
++     * The worker publishes STOPPED after its last access to the instance. */
++    if (hd->hd_td.status < THREAD_STOPPING &&
++        cs_send_to_ctrl_sock(hd->msg_fd, hd->config.ctrl_port, &msg, sizeof(msg)) != (int)sizeof(msg)) {
++        ESP_LOGE(TAG, LOG_FMT("shutdown send failed"));
++        return ESP_FAIL;
++    }
++    for (unsigned i = 0; i < 5 && hd->hd_td.status != THREAD_STOPPED; ++i) {
++        httpd_os_thread_sleep(20);
++    }
++    if (hd->hd_td.status != THREAD_STOPPED) {
++        ESP_LOGW(TAG, LOG_FMT("shutdown timeout"));
++        return ESP_ERR_TIMEOUT;
++    }
++    close(hd->msg_fd);
+ 
+     /* Release global user context, if not NULL */
+     if (hd->config.global_user_ctx) {
